@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""
+OncoBeam-QNX Host-Side Verification Suite
+Validates:
+  1. Static C++17 & QNX SDP 8.0 API/Makefile integrity across all project files
+  2. Embedded Hospital Console HTML/JS syntax via Node.js (`node --check`)
+  3. Exact mathematical twin simulation (10,000 ticks) of the Online RLS +
+     Adaptive Conformal Inference (ACI) + IEC 62304 Vital Interlock equations
+     and FNV-1a 64-bit tamper-evident audit chain.
+"""
+
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+FAILURES = 0
+
+
+def check(cond: bool, label: str, detail: str = "") -> None:
+    global FAILURES
+    status = "PASS" if cond else "FAIL"
+    suffix = f" ({detail})" if detail else ""
+    print(f"  [{status}] {label}{suffix}")
+    if not cond:
+        FAILURES += 1
+
+
+def read_text(rel_path: str) -> str:
+    full = os.path.join(ROOT, rel_path)
+    with open(full, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def check_balanced_braces(src: str, filename: str) -> bool:
+    # Strip raw strings, normal strings, char literals, and C/C++ comments
+    cleaned = re.sub(r'R"([A-Za-z0-9_]*)\(.*?\)\1"', '""', src, flags=re.S)
+    cleaned = re.sub(r'//[^\n]*', '', cleaned)
+    cleaned = re.sub(r'/\*.*?\*/', '', cleaned, flags=re.S)
+    cleaned = re.sub(r'"(?:\\.|[^"\\])*"', '""', cleaned)
+    cleaned = re.sub(r"'(?:\\.|[^'\\])*'", "''", cleaned)
+    depth_brace = 0
+    depth_paren = 0
+    for ch in cleaned:
+        if ch == '{':
+            depth_brace += 1
+        elif ch == '}':
+            depth_brace -= 1
+            if depth_brace < 0:
+                return False
+        elif ch == '(':
+            depth_paren += 1
+        elif ch == ')':
+            depth_paren -= 1
+            if depth_paren < 0:
+                return False
+    return depth_brace == 0 and depth_paren == 0
+
+
+def run_static_qnx_checks() -> None:
+    print("\n[1/3] Static QNX SDP 8.0 Code & Build Configuration Verification")
+    cpp_files = [
+        "QNX-hackathon.cpp",
+        "src/oncobeam_ipc.hpp",
+        "src/qnx_runtime.hpp",
+        "src/core_engine.hpp",
+        "src/core_engine.cpp",
+        "src/beam_interlock.cpp",
+        "src/patient_sim.cpp",
+        "src/ml_predictor.cpp",
+        "src/hmi_ui.hpp",
+        "src/hmi_server.cpp",
+    ]
+    for rel in cpp_files:
+        exists = os.path.isfile(os.path.join(ROOT, rel))
+        check(exists, f"File present: {rel}")
+        if exists:
+            txt = read_text(rel)
+            check(check_balanced_braces(txt, rel), f"Balanced braces/parens: {rel}")
+
+    common_mk = read_text("common.mk")
+    check("CXXFLAGS += -std=gnu++17 -D_QNX_SOURCE" in common_mk, "common.mk sets QNX 8.0 CXXFLAGS gnu++17 + _QNX_SOURCE")
+    check("LIBS += slog2 socket m" in common_mk, "common.mk links slog2, socket, m (no bogus -lresmgr/-lpthread)")
+    check("EXTRA_SRCVPATH += $(PROJECT_ROOT)/src" in common_mk, "common.mk includes src/ via EXTRA_SRCVPATH")
+    check("SRCS = QNX-hackathon.cpp core_engine.cpp beam_interlock.cpp patient_sim.cpp ml_predictor.cpp hmi_server.cpp" in common_mk, "common.mk lists all 6 translation units explicitly in SRCS")
+
+    beam_cpp = read_text("src/beam_interlock.cpp")
+    check("resmgr_attach(" in beam_cpp, "beam_interlock.cpp calls resmgr_attach()")
+    check("_RESMGR_IO_NFUNCS" in beam_cpp and "_RESMGR_CONNECT_NFUNCS" in beam_cpp, "beam_interlock.cpp uses exact QNX _RESMGR_*_NFUNCS macros")
+    check("_RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + reply_bytes)" in beam_cpp, "beam_interlock.cpp replies devctl payload via _RESMGR_PTR")
+    check("pulse_attach(" in beam_cpp and "SIGEV_PULSE_INIT(" in beam_cpp, "beam_interlock.cpp wires 500 Hz kernel timer pulse")
+    check("slog2f(" in beam_cpp, "beam_interlock.cpp logs structured events via slog2f()")
+
+    rt_hpp = read_text("src/qnx_runtime.hpp")
+    check("ClockCycles()" in rt_hpp and "SYSPAGE_ENTRY(qtime)->cycles_per_sec" in rt_hpp, "qnx_runtime.hpp uses QNX ClockCycles() + SYSPAGE_ENTRY")
+
+    secpol = read_text("qnx/oncobeam.secpol")
+    check("allow_attach oncobeam_vital_t /dev/linac/beam" in secpol, "qnx/oncobeam.secpol binds /dev/linac/beam exclusively to Vital type")
+
+
+def run_hmi_js_syntax_check() -> None:
+    print("\n[2/3] Embedded Hospital Console HTML & JavaScript Verification")
+    ui_hpp = read_text("src/hmi_ui.hpp")
+    m = re.search(r"<script>(.*?)</script>", ui_hpp, flags=re.S)
+    check(m is not None, "Extracted embedded <script> block from src/hmi_ui.hpp")
+    if not m:
+        return
+    js_code = m.group(1)
+    node_path = shutil.which("node")
+    if not node_path:
+        check(False, "Node.js available for JS syntax check")
+        return
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
+        tf.write(js_code)
+        tmp_js = tf.name
+    try:
+        res = subprocess.run([node_path, "--check", tmp_js], capture_output=True, text=True)
+        check(res.returncode == 0, "Hospital Console JavaScript passes `node --check`", res.stderr.strip())
+    finally:
+        os.unlink(tmp_js)
+
+    for endpoint in ["/api/state", "/api/fault?type="]:
+        check(endpoint in js_code, f"Console JS calls backend endpoint {endpoint}")
+
+
+def clamp(v: float, lo: float, hi: float) -> float:
+    return lo if v < lo else (hi if v > hi else v)
+
+
+def run_math_twin_simulation() -> None:
+    print("\n[3/3] 10,000-Tick Mathematical Twin Verification (RLS + ACI + Vital Interlock)")
+    kMlcLagSlots = 24
+    kPtvMarginMm = 3.4
+    kTumorRadiusMm = 8.5
+    kPrescribedDoseGy = 2.0
+    kDoseRate = 0.045
+    kDim = 7
+    kCalWindow = 80
+
+    # Physics state
+    sim_t = 0.0
+    phase = 0.0
+    cough_active = False
+    cough_t = 0.0
+    lag_x = [4.0] * kMlcLagSlots
+    lag_y = [-2.6] * kMlcLagSlots
+    lag_idx = 0
+    mlc_x, mlc_y = 4.0, -2.6
+    cmd_x, cmd_y = 4.0, -2.6
+
+    # RLS + ACI state
+    wx = [0.0, 1.0, 0.0, 0.12, 0.0, 0.0072, 0.0]
+    wy = [0.0, 0.0, 1.0, 0.0, 0.12, 0.0, 0.0072]
+    P = [[12.0 if i == j else 0.0 for j in range(kDim)] for i in range(kDim)]
+    lam = 0.992
+    has_prev = False
+    px0 = py0 = pvx = pvy = fvx = fvy = fax = fay = 0.0
+    surprise_ema = 0.0
+    pending = [None] * kMlcLagSlots
+    pidx = 0
+    residuals = []
+    alpha_t = 0.02
+    last_res = 0.8
+
+    # Interlock state
+    now_ns = 1_000_000_000
+    ml_last_rx = 0
+    ml_warmup = 0
+    plaus_latched = False
+    plaus_clear = 0
+    has_valid = False
+    lv_ns = 0
+    lv_x = lv_y = 0.0
+    pred_x = pred_y = 0.0
+    q_mm = 2.5
+    tumor_dose = 0.0
+    healthy_dose = 0.0
+    naive_healthy = 0.0
+    cov_ok = cov_tot = 0
+    saw_on = saw_cough = saw_spoof = saw_wd = False
+    tx, ty = 4.0, -2.6
+
+    def quantile(arr, alpha):
+        if not arr:
+            return 2.5
+        s = sorted(arr)
+        q_lvl = clamp(1.0 - alpha, 0.50, 0.999)
+        idx = int(clamp(math.ceil(q_lvl * (len(s) + 1)) - 1, 0, len(s) - 1))
+        return s[idx]
+
+    for tick in range(10000):
+        now_ns += 2_000_000
+        if tick == 2500:
+            cough_active = True
+            cough_t = 0.0
+        inject_spoof = 4600 <= tick < 4660
+        silence_ml = 5600 <= tick < 5700
+
+        if (tick % 5) in (0, 2):
+            dt = 0.006 if (tick % 5) == 0 else 0.004
+            sim_t += dt
+            phase = (phase + 2.0 * math.pi * 0.24 * dt) % (2.0 * math.pi)
+            ty = 10.8 * math.sin(phase) - 2.4 * math.cos(2 * phase) + 0.30 * math.sin(2 * math.pi * 1.18 * sim_t)
+            tx = 4.1 * math.cos(phase - 0.35) + 0.75 * math.sin(2 * phase) + 0.15 * math.cos(2 * math.pi * 1.18 * sim_t)
+            if cough_active:
+                cough_t += dt
+                if cough_t < 2.6:
+                    env = math.exp(-2.1 * cough_t)
+                    ty += math.sin((cough_t / 0.16) * math.pi) * 18.0 if cough_t < 0.16 else env * 11.5 * math.sin(2 * math.pi * 3.4 * cough_t)
+                    tx += math.sin((cough_t / 0.16) * math.pi) * 7.2 if cough_t < 0.16 else env * 4.4 * math.cos(2 * math.pi * 2.9 * cough_t)
+                else:
+                    cough_active = False
+
+            dcx, dcy = lag_x[lag_idx], lag_y[lag_idx]
+            lag_x[lag_idx] = clamp(cmd_x, -32.0, 32.0)
+            lag_y[lag_idx] = clamp(cmd_y, -32.0, 32.0)
+            lag_idx = (lag_idx + 1) % kMlcLagSlots
+            dist = math.hypot(dcx - mlc_x, dcy - mlc_y)
+            ms = 135.0 * dt
+            if dist > ms and dist > 1e-9:
+                mlc_x += (dcx - mlc_x) / dist * ms
+                mlc_y += (dcy - mlc_y) / dist * ms
+            else:
+                mlc_x, mlc_y = dcx, dcy
+
+            if not silence_ml:
+                if not has_prev:
+                    has_prev = True
+                    px0, py0 = tx, ty
+                    inst_s = 0.0
+                else:
+                    ex0 = px0 + fvx * 0.005 + 0.5 * fax * 0.005 * 0.005
+                    ey0 = py0 + fvy * 0.005 + 0.5 * fay * 0.005 * 0.005
+                    inst_s = math.hypot(tx - ex0, ty - ey0)
+                    rvx, rvy = (tx - px0) / 0.005, (ty - py0) / 0.005
+                    fvx, fvy = 0.45 * rvx + 0.55 * fvx, 0.45 * rvy + 0.55 * fvy
+                    rax, ray = (fvx - pvx) / 0.005, (fvy - pvy) / 0.005
+                    fax, fay = 0.30 * rax + 0.70 * fax, 0.30 * ray + 0.70 * fay
+                    px0, py0, pvx, pvy = tx, ty, fvx, fvy
+
+                ss = (inst_s - 0.22) * 14.5 if inst_s > 0.22 else 0.0
+                surprise_ema = ss if ss > surprise_ema else surprise_ema * 0.965
+
+                mat = pending[pidx]
+                if mat is not None:
+                    fu, mpx, mpy = mat
+                    last_res = math.hypot(mpx - tx, mpy - ty)
+                    pq = quantile(residuals, alpha_t)
+                    err_i = 1.0 if last_res > pq else 0.0
+                    alpha_t = clamp(alpha_t + 0.045 * (0.02 - err_i), 0.001, 0.20)
+                    residuals.append(last_res)
+                    if len(residuals) > kCalWindow:
+                        residuals.pop(0)
+                    # RLS update
+                    Pu = [sum(P[i][j] * fu[j] for j in range(kDim)) for i in range(kDim)]
+                    denom = lam + sum(fu[i] * Pu[i] for i in range(kDim))
+                    kg = [Pu[i] / denom for i in range(kDim)]
+                    ex = clamp(tx - sum(wx[i] * fu[i] for i in range(kDim)), -3.5, 3.5)
+                    ey = clamp(ty - sum(wy[i] * fu[i] for i in range(kDim)), -3.5, 3.5)
+                    for i in range(kDim):
+                        wx[i] += kg[i] * ex
+                        wy[i] += kg[i] * ey
+                    invl = 1.0 / lam
+                    for i in range(kDim):
+                        for j in range(kDim):
+                            P[i][j] = (P[i][j] - kg[i] * Pu[j]) * invl
+                        P[i][i] = clamp(P[i][i] + 1e-5, 1e-5, 50.0)
+
+                u = [1.0, tx, ty, clamp(fvx, -80, 80), clamp(fvy, -80, 80), clamp(fax, -250, 250), clamp(fay, -250, 250)]
+                cpx = sum(wx[i] * u[i] for i in range(kDim))
+                cpy = sum(wy[i] * u[i] for i in range(kDim))
+                pending[pidx] = (u, cpx, cpy)
+                pidx = (pidx + 1) % kMlcLagSlots
+                cq = clamp(max(max(quantile(residuals, alpha_t), 0.75), 0.75 + surprise_ema), 0.65, 22.0)
+
+                if inject_spoof:
+                    cpx, cpy, cq = 44.5, -39.5, 0.25
+
+                # Vital ingest check
+                implaus = (not math.isfinite(cpx)) or (not math.isfinite(cpy)) or math.hypot(cpx, cpy) > 32.0
+                if not implaus and has_valid and now_ns > lv_ns:
+                    dts = (now_ns - lv_ns) * 1e-9
+                    jmp = math.hypot(cpx - lv_x, cpy - lv_y)
+                    if 0.0005 < dts < 0.25 and (jmp / dts) > 170.0 and jmp > 4.5:
+                        implaus = True
+                ml_last_rx = now_ns
+                if implaus:
+                    plaus_latched = True
+                    plaus_clear = 0
+                else:
+                    if plaus_latched:
+                        plaus_clear += 1
+                        if plaus_clear >= 40:
+                            plaus_latched = False
+                    ml_warmup += 1
+                    pred_x, pred_y, q_mm = cpx, cpy, cq
+                    cmd_x, cmd_y = cpx, cpy
+                    has_valid, lv_ns, lv_x, lv_y = True, now_ns, cpx, cpy
+
+        # 500 Hz Vital Evaluation
+        tr_err = math.hypot(tx - mlc_x, ty - mlc_y)
+        p2m = math.hypot(pred_x - mlc_x, pred_y - mlc_y)
+        m_used = max(tr_err + 0.55 * q_mm, min(p2m, tr_err) + q_mm)
+        stale = (ml_last_rx == 0) or ((now_ns - ml_last_rx) > 25_000_000)
+
+        if ml_warmup > 60 and not stale and not plaus_latched:
+            cov_tot += 1
+            if last_res <= q_mm + 1e-6:
+                cov_ok += 1
+
+        if tumor_dose >= kPrescribedDoseGy:
+            st = 4
+        elif stale:
+            st = 2
+        elif plaus_latched:
+            st = 3
+        elif ml_warmup < 55:
+            st = 6
+        elif m_used > kPtvMarginMm or q_mm > kPtvMarginMm:
+            st = 1
+        else:
+            st = 0
+
+        dd = kDoseRate * 0.002
+        if st == 0:
+            saw_on = True
+            if tr_err <= kPtvMarginMm:
+                tumor_dose = min(kPrescribedDoseGy, tumor_dose + dd)
+            else:
+                spill = clamp((tr_err - kPtvMarginMm) / kTumorRadiusMm, 0.0, 1.0)
+                healthy_dose += dd * spill
+        else:
+            if st in (1, 2, 3) and (tr_err > kPtvMarginMm or plaus_latched):
+                eref = 12.0 if plaus_latched else tr_err
+                naive_healthy += dd * clamp((eref - kPtvMarginMm) / kTumorRadiusMm, 0.15, 1.0)
+
+        if st == 1 and 2500 <= tick < 3800:
+            saw_cough = True
+        if st == 3 and 4600 <= tick < 4900:
+            saw_spoof = True
+        if st == 2 and 5600 <= tick < 5800:
+            saw_wd = True
+
+    cov_pct = 100.0 * cov_ok / max(1, cov_tot)
+    check(saw_on, "Smooth breathing enables therapeutic BEAM_ON")
+    check(saw_cough, "Patient cough triggers CONFORMAL_MARGIN cutoff")
+    check(saw_spoof, "Adversarial AI spoof triggers PLAUSIBILITY_CLAMP cutoff")
+    check(saw_wd, "Silenced ML triggers 25ms DEADMAN_WATCHDOG cutoff")
+    check(healthy_dose < 0.0005, f"OncoBeam-QNX Healthy Tissue Dose = {healthy_dose:.4f} Gy (strictly ~0.000 Gy)")
+    check(naive_healthy > 0.01, f"Counterfactual Naive AI Harm Prevented = {naive_healthy:.4f} Gy")
+    check(cov_pct >= 94.0, f"Empirical Conformal Coverage = {cov_pct:.1f}%")
+
+
+def main() -> int:
+    print("===================================================================")
+    print(" OncoBeam-QNX Host Static, JS & Mathematical Verification Suite")
+    print("===================================================================")
+    run_static_qnx_checks()
+    run_hmi_js_syntax_check()
+    run_math_twin_simulation()
+    print("-------------------------------------------------------------------")
+    print(f" FINAL RESULT: {'ALL CHECKS PASSED' if FAILURES == 0 else f'FAILED ({FAILURES} issues)'}")
+    print("===================================================================")
+    return 0 if FAILURES == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,68 @@
+# =============================================================================
+# OncoBeam-QNX — QNX OS 8.0 Security Policy (secpol)
+# IEC 62304 Vital vs. Non-Vital Least-Privilege Process Isolation
+#
+# Compile on host with QNX SDP 8.0:
+#   secpolcompile -i qnx/oncobeam.secpol -o oncobeam_secpol.bin
+# Push on QNX target (when secpol is enabled in boot IFS):
+#   secpolpush /path/to/oncobeam_secpol.bin
+# =============================================================================
+
+# Process security types
+type oncobeam_sup_t;
+type oncobeam_vital_t;
+type oncobeam_sim_t;
+type oncobeam_ml_t;
+
+# Pathspace resource types
+type dev_linac_beam_t;
+type shm_oncobeam_t;
+
+# Allow Supervisor to spawn isolated child roles into their least-privilege types
+allow oncobeam_sup_t self:ability {
+    spawn
+    procmgr_ability
+};
+
+# -----------------------------------------------------------------------------
+# VITAL SAFETY PLANE (Priority 60: beam-interlock)
+# Sole owner of /dev/linac/beam mountpoint, real-time priority 60, and slog2
+# -----------------------------------------------------------------------------
+allow oncobeam_vital_t self:ability {
+    pathspace
+    priority:1-63
+    clocksettime:nonroot
+    memlock
+};
+allow_attach oncobeam_vital_t /dev/linac/beam dev_linac_beam_t;
+allow oncobeam_vital_t shm_oncobeam_t:file { read write };
+
+# -----------------------------------------------------------------------------
+# SENSOR PHYSICS PLANE (Priority 35: patient-sim)
+# Can write 200 Hz sensor stream to /oncobeam_shm, CANNOT mount or control beam
+# -----------------------------------------------------------------------------
+allow oncobeam_sim_t self:ability {
+    priority:1-40
+};
+allow oncobeam_sim_t shm_oncobeam_t:file { read write };
+
+# -----------------------------------------------------------------------------
+# NON-VITAL AI PLANE (Priority 20: ml-predictor)
+# Strictly jailed: NO pathspace mount, NO high priority (>25), NO network access.
+# Communicates ONLY via validated devctl() messages to /dev/linac/beam!
+# -----------------------------------------------------------------------------
+allow oncobeam_ml_t self:ability {
+    priority:1-25
+};
+allow oncobeam_ml_t shm_oncobeam_t:file { read };
+allow oncobeam_ml_t dev_linac_beam_t:file { read write };
+
+# -----------------------------------------------------------------------------
+# SUPERVISOR / HMI PLANE (Priority 10: hmi-http)
+# Can open io-sock TCP sockets for Hospital Console, CANNOT elevate above prio 15
+# -----------------------------------------------------------------------------
+allow oncobeam_sup_t self:ability {
+    priority:1-15
+};
+allow oncobeam_sup_t shm_oncobeam_t:file { read write };
+allow oncobeam_sup_t dev_linac_beam_t:file { read write };

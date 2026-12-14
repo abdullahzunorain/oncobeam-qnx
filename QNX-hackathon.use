@@ -1,1 +1,17 @@
-Use message for QNX-hackathon
+OncoBeam-QNX — Conformal-AI Robotic Radiotherapy Beam-Gating Interlock (QNX OS 8.0)
+
+Usage:
+  QNX-hackathon [--role supervisor|interlock|sim|ml|selftest] [--port 8080]
+
+Options:
+  (no options)      Launch all 4 isolated QNX microkernel processes + HTTP HMI (:8080)
+  --role selftest   Run 10,000-tick deterministic IEC 62304 verification suite
+  --role interlock  Vital Priority-60 /dev/linac/beam Resource Manager (500 Hz)
+  --role sim        Priority-35 200 Hz Respiratory Tumor & MLC Physics Simulator
+  --role ml         Priority-20 Crash-Isolated Online RLS + Conformal-AI Predictor
+  --port <num>      HTTP port for Hospital Radiotherapy Console (default: 8080)
+
+QNX Shell Verification:
+  cat /dev/linac/beam
+  pidin -p QNX-hackathon -F "%a %b %N %p %H"
+  slog2info -b oncobeam_vital
