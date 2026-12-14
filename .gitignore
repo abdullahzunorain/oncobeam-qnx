@@ -1,0 +1,23 @@
+# QNX QnxRecMake build outputs
+*.o
+*.dep
+*.d
+*.a
+*.so
+*.so.*
+*.map
+nto/x86_64/o/QNX-hackathon
+nto/aarch64/o-le/QNX-hackathon
+nto/x86_64/o-g/
+nto/aarch64/o-le-g/
+nto/x86_64/o/oncobeam-qnx
+nto/aarch64/o-le/oncobeam-qnx
+
+# Third-party QNX classroom training materials (keep out of public open-source repo)
+qnx-guides/
+
+# OS / Editor clutter
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
