@@ -13,8 +13,9 @@ nto/aarch64/o-le-g/
 nto/x86_64/o/oncobeam-qnx
 nto/aarch64/o-le/oncobeam-qnx
 
-# Third-party QNX classroom training materials (keep out of public open-source repo)
+# Third-party QNX classroom training materials & local planning notes (keep out of public repo)
 qnx-guides/
+QNX_Hackathon_Gap_Analysis_and_5_MVP_Proposals.md
 
 # OS / Editor clutter
 .DS_Store
