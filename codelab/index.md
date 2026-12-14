@@ -171,7 +171,7 @@ Open `src/core_engine.cpp` (`ConformalTumorPredictor`). At 200 Hz:
 
 Inspect `qnx/oncobeam.secpol` to see how QNX 8.0 mandatory access control confines `oncobeam_ml_t` (max priority 25, no `pathspace` mount permission, read-only `/oncobeam_shm`) while reserving `/dev/linac/beam` exclusively for `oncobeam_vital_t`. Compile it on your QNX SDP 8.0 host with:
 ```bash
-secpolcompile -i qnx/oncobeam.secpol -o oncobeam_secpol.bin
+secpolcompile -o oncobeam_secpol.bin qnx/oncobeam.secpol
 ```
 
 **Congratulations!** You have built, verified, and fault-tested a genuinely microkernel-isolated, Conformal-AI safety-critical medical system on QNX OS 8.0.

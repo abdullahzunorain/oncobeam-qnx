@@ -3,7 +3,7 @@
 # IEC 62304 Vital vs. Non-Vital Least-Privilege Process Isolation
 #
 # Compile on host with QNX SDP 8.0:
-#   secpolcompile -i qnx/oncobeam.secpol -o oncobeam_secpol.bin
+#   secpolcompile -o oncobeam_secpol.bin qnx/oncobeam.secpol
 # Push on QNX target (when secpol is enabled in boot IFS):
 #   secpolpush /path/to/oncobeam_secpol.bin
 # =============================================================================

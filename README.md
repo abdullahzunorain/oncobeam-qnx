@@ -80,7 +80,7 @@ flowchart TB
 | **Zero-Copy Shared Memory** | `src/qnx_runtime.hpp`: `shm_open("/oncobeam_shm")`, `ftruncate()`, `mmap()` | 200 Hz sensor stream shared zero-copy across processes |
 | **QNX Structured Logging (`slog2`)** | `src/qnx_runtime.hpp` & `src/beam_interlock.cpp`: `slog2_register()`, `slog2f()` linked with `-lslog2` | Run `slog2info -b oncobeam_vital` on target to view timestamped clinical audit events |
 | **QNX 8.0 `io-sock` Networking** | `src/hmi_server.cpp` linked with `-lsocket` in `common.mk` | Open `http://192.168.56.101:8080` directly from host browser |
-| **QNX Security Policy (`secpol`)** | `qnx/oncobeam.secpol`: Vital (`oncobeam_vital_t`) vs. Non-Vital (`oncobeam_ml_t`) pathspace & priority rules | Compile with `secpolcompile -i qnx/oncobeam.secpol -o oncobeam_secpol.bin` |
+| **QNX Security Policy (`secpol`)** | `qnx/oncobeam.secpol`: Vital (`oncobeam_vital_t`) vs. Non-Vital (`oncobeam_ml_t`) pathspace & priority rules | Compile with `secpolcompile -o oncobeam_secpol.bin qnx/oncobeam.secpol` |
 | **QNX Recursive Build (`QnxRecMake`)** | `Makefile`, `common.mk` (`CXXFLAGS += -std=gnu++17 -D_QNX_SOURCE`, `LIBS += slog2 socket m`), `nto/x86_64`, `nto/aarch64`, `QNX-hackathon.use` | Builds both `x86_64` and `aarch64le` ELF binaries via `make` / VS Code QNX Toolkit |
 
 ---
@@ -151,11 +151,10 @@ slog2info -b oncobeam_vital
 # kill -9 <ml_predictor_pid>
 ```
 
-### Step 5: Host-Side Automated Verification (Optional)
-On the host PC (Python 3 + Node.js):
-```bash
-python tests/verify_oncobeam.py
-```
+### Step 5: Host-Side Automated Verification & Debugging
+- **Host Verification Suite (38 checks):** `python tests/verify_oncobeam.py`
+- **Live QNX CLI Debugging:** `slog2info -w -b oncobeam_vital`, `pidin -p QNX-hackathon threads`, `sockstat -l | grep 8080`, or `slay -f QNX-hackathon` to clean up stray processes.
+- **Full Step-by-Step Build, Run, Test, GDB/Momentics Debug, Troubleshooting & Demo Guide:** See **[docs/RUN_TEST_DEBUG_GUIDE.md](docs/RUN_TEST_DEBUG_GUIDE.md)**.
 
 ---
 
