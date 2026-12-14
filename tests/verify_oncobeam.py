@@ -90,6 +90,7 @@ def run_static_qnx_checks() -> None:
 
     beam_cpp = read_text("src/beam_interlock.cpp")
     check("resmgr_attach(" in beam_cpp, "beam_interlock.cpp calls resmgr_attach()")
+    check("_NTO_CHF_FIXED_PRIORITY" in beam_cpp and "dispatch_create_channel(" in beam_cpp, "beam_interlock.cpp locks Priority 60 via _NTO_CHF_FIXED_PRIORITY")
     check("_RESMGR_IO_NFUNCS" in beam_cpp and "_RESMGR_CONNECT_NFUNCS" in beam_cpp, "beam_interlock.cpp uses exact QNX _RESMGR_*_NFUNCS macros")
     check("_RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + reply_bytes)" in beam_cpp, "beam_interlock.cpp replies devctl payload via _RESMGR_PTR")
     check("pulse_attach(" in beam_cpp and "SIGEV_PULSE_INIT(" in beam_cpp, "beam_interlock.cpp wires 500 Hz kernel timer pulse")
@@ -105,6 +106,7 @@ def run_static_qnx_checks() -> None:
 def run_hmi_js_syntax_check() -> None:
     print("\n[2/3] Embedded Hospital Console HTML & JavaScript Verification")
     ui_hpp = read_text("src/hmi_ui.hpp")
+    check('<link rel="icon"' in ui_hpp, "src/hmi_ui.hpp embeds inline favicon (zero /favicon.ico 404)")
     m = re.search(r"<script>(.*?)</script>", ui_hpp, flags=re.S)
     check(m is not None, "Extracted embedded <script> block from src/hmi_ui.hpp")
     if not m:
@@ -152,11 +154,13 @@ def run_math_twin_simulation() -> None:
     mlc_x, mlc_y = 4.0, -2.6
     cmd_x, cmd_y = 4.0, -2.6
 
-    # RLS + ACI state
-    wx = [0.0, 1.0, 0.0, 0.12, 0.0, 0.0072, 0.0]
-    wy = [0.0, 0.0, 1.0, 0.0, 0.12, 0.0, 0.0072]
-    P = [[12.0 if i == j else 0.0 for j in range(kDim)] for i in range(kDim)]
-    lam = 0.992
+    # Scaled Leaky NLMS + ACI state (matching src/core_engine.cpp)
+    kScale = [1.0, 15.0, 15.0, 30.0, 30.0, 80.0, 80.0]
+    kPriorX = [0.0, 1.0, 0.0, 0.12, 0.0, 0.0072, 0.0]
+    kPriorY = [0.0, 0.0, 1.0, 0.0, 0.12, 0.0, 0.0072]
+    kMaxDelta = [2.5, 0.35, 0.35, 0.08, 0.08, 0.012, 0.012]
+    wx = list(kPriorX)
+    wy = list(kPriorY)
     has_prev = False
     px0 = py0 = pvx = pvy = fvx = fvy = fax = fay = 0.0
     surprise_ema = 0.0
@@ -172,6 +176,8 @@ def run_math_twin_simulation() -> None:
     ml_warmup = 0
     plaus_latched = False
     plaus_clear = 0
+    rearm_stable = 0
+    prev_st = 6
     has_valid = False
     lv_ns = 0
     lv_x = lv_y = 0.0
@@ -255,24 +261,28 @@ def run_math_twin_simulation() -> None:
                     residuals.append(last_res)
                     if len(residuals) > kCalWindow:
                         residuals.pop(0)
-                    # RLS update
-                    Pu = [sum(P[i][j] * fu[j] for j in range(kDim)) for i in range(kDim)]
-                    denom = lam + sum(fu[i] * Pu[i] for i in range(kDim))
-                    kg = [Pu[i] / denom for i in range(kDim)]
-                    ex = clamp(tx - sum(wx[i] * fu[i] for i in range(kDim)), -3.5, 3.5)
-                    ey = clamp(ty - sum(wy[i] * fu[i] for i in range(kDim)), -3.5, 3.5)
-                    for i in range(kDim):
-                        wx[i] += kg[i] * ex
-                        wy[i] += kg[i] * ey
-                    invl = 1.0 / lam
-                    for i in range(kDim):
-                        for j in range(kDim):
-                            P[i][j] = (P[i][j] - kg[i] * Pu[j]) * invl
-                        P[i][i] = clamp(P[i][i] + 1e-5, 1e-5, 50.0)
+                    # Scaled Leaky NLMS update
+                    z = [fu[i] / kScale[i] for i in range(kDim)]
+                    raw_ex = tx - sum(wx[i] * fu[i] for i in range(kDim))
+                    raw_ey = ty - sum(wy[i] * fu[i] for i in range(kDim))
+                    if math.hypot(raw_ex, raw_ey) <= 6.0:
+                        denom = 1.0 + sum(v * v for v in z)
+                        ex = clamp(raw_ex, -3.0, 3.0)
+                        ey = clamp(raw_ey, -3.0, 3.0)
+                        for i in range(kDim):
+                            step = (0.06 * (z[i] / denom)) / kScale[i]
+                            wx[i] = clamp(wx[i] + step * ex - 0.0008 * (wx[i] - kPriorX[i]),
+                                          kPriorX[i] - kMaxDelta[i], kPriorX[i] + kMaxDelta[i])
+                            wy[i] = clamp(wy[i] + step * ey - 0.0008 * (wy[i] - kPriorY[i]),
+                                          kPriorY[i] - kMaxDelta[i], kPriorY[i] + kMaxDelta[i])
 
                 u = [1.0, tx, ty, clamp(fvx, -80, 80), clamp(fvy, -80, 80), clamp(fax, -250, 250), clamp(fay, -250, 250)]
                 cpx = sum(wx[i] * u[i] for i in range(kDim))
                 cpy = sum(wy[i] * u[i] for i in range(kDim))
+                pnorm = math.hypot(cpx, cpy)
+                if pnorm > 42.0:
+                    cpx *= 42.0 / pnorm
+                    cpy *= 42.0 / pnorm
                 pending[pidx] = (u, cpx, cpy)
                 pidx = (pidx + 1) % kMlcLagSlots
                 cq = clamp(max(max(quantile(residuals, alpha_t), 0.75), 0.75 + surprise_ema), 0.65, 22.0)
@@ -280,12 +290,12 @@ def run_math_twin_simulation() -> None:
                 if inject_spoof:
                     cpx, cpy, cq = 44.5, -39.5, 0.25
 
-                # Vital ingest check
-                implaus = (not math.isfinite(cpx)) or (not math.isfinite(cpy)) or math.hypot(cpx, cpy) > 32.0
+                # Vital ingest check (matching updated core_engine.cpp)
+                implaus = (not math.isfinite(cpx)) or (not math.isfinite(cpy)) or (cq < 0.35) or math.hypot(cpx, cpy) > 45.0
                 if not implaus and has_valid and now_ns > lv_ns:
                     dts = (now_ns - lv_ns) * 1e-9
                     jmp = math.hypot(cpx - lv_x, cpy - lv_y)
-                    if 0.0005 < dts < 0.25 and (jmp / dts) > 170.0 and jmp > 4.5:
+                    if 0.0005 < dts < 0.025 and jmp > 24.0:
                         implaus = True
                 ml_last_rx = now_ns
                 if implaus:
@@ -301,7 +311,7 @@ def run_math_twin_simulation() -> None:
                     cmd_x, cmd_y = cpx, cpy
                     has_valid, lv_ns, lv_x, lv_y = True, now_ns, cpx, cpy
 
-        # 500 Hz Vital Evaluation
+        # 500 Hz Vital Evaluation with 30 ms clinical beam-on re-arm hysteresis
         tr_err = math.hypot(tx - mlc_x, ty - mlc_y)
         p2m = math.hypot(pred_x - mlc_x, pred_y - mlc_y)
         m_used = max(tr_err + 0.55 * q_mm, min(p2m, tr_err) + q_mm)
@@ -314,16 +324,29 @@ def run_math_twin_simulation() -> None:
 
         if tumor_dose >= kPrescribedDoseGy:
             st = 4
+            rearm_stable = 0
         elif stale:
             st = 2
+            rearm_stable = 0
         elif plaus_latched:
             st = 3
+            rearm_stable = 0
         elif ml_warmup < 55:
             st = 6
+            rearm_stable = 0
         elif m_used > kPtvMarginMm or q_mm > kPtvMarginMm:
             st = 1
+            rearm_stable = 0
+        elif prev_st != 0:
+            if m_used <= 3.05 and q_mm <= 3.05:
+                rearm_stable += 1
+                st = 0 if rearm_stable >= 15 else (6 if prev_st == 6 else 1)
+            else:
+                rearm_stable = 0
+                st = 6 if prev_st == 6 else 1
         else:
             st = 0
+        prev_st = st
 
         dd = kDoseRate * 0.002
         if st == 0:
@@ -355,6 +378,157 @@ def run_math_twin_simulation() -> None:
     check(cov_pct >= 94.0, f"Empirical Conformal Coverage = {cov_pct:.1f}%")
 
 
+def run_long_soak_stability_test() -> None:
+    print("\n[4/4] 60,000-Tick (2-Minute) Continuous Long-Soak Numerical Stability Test")
+    kMlcLagSlots = 24
+    kDim = 7
+    kCalWindow = 80
+    kScale = [1.0, 15.0, 15.0, 30.0, 30.0, 80.0, 80.0]
+    kPriorX = [0.0, 1.0, 0.0, 0.12, 0.0, 0.0072, 0.0]
+    kPriorY = [0.0, 0.0, 1.0, 0.0, 0.12, 0.0, 0.0072]
+    kMaxDelta = [2.5, 0.35, 0.35, 0.08, 0.08, 0.012, 0.012]
+
+    wx = list(kPriorX)
+    wy = list(kPriorY)
+    sim_t = phase = shift = 0.0
+    cough_active = False
+    cough_t = 0.0
+    lag_x, lag_y = [4.0] * kMlcLagSlots, [-2.6] * kMlcLagSlots
+    lag_idx = 0
+    mlc_x, mlc_y = 4.0, -2.6
+    cmd_x, cmd_y = 4.0, -2.6
+    has_prev = False
+    px0 = py0 = pvx = pvy = fvx = fvy = fax = fay = 0.0
+    surprise_ema = 0.0
+    pending = [None] * kMlcLagSlots
+    pidx = 0
+    residuals = []
+    alpha_t = 0.02
+    false_plaus = 0
+    healthy_dose = 0.0
+    has_valid = False
+    lv_x = lv_y = 0.0
+    lv_tick = 0
+    pred_x, pred_y, q_mm = 4.0, -2.6, 2.5
+    tx, ty = 4.0, -2.6
+
+    def quantile(arr, alpha):
+        if not arr:
+            return 2.5
+        s = sorted(arr)
+        q_lvl = clamp(1.0 - alpha, 0.50, 0.999)
+        idx = int(clamp(math.ceil(q_lvl * (len(s) + 1)) - 1, 0, len(s) - 1))
+        return s[idx]
+
+    # 60,000 vital ticks = 120 seconds (2 full minutes) spanning normal, drift, rapid, cough, normal
+    for tick in range(60000):
+        if tick == 15000:
+            cough_active = True
+            cough_t = 0.0
+        target_shift = 6.8 if (22000 <= tick < 32000) else 0.0
+        rapid = (32000 <= tick < 42000)
+
+        if (tick % 5) in (0, 2):
+            dt = 0.006 if (tick % 5) == 0 else 0.004
+            sim_t += dt
+            freq = 0.48 if rapid else 0.24
+            amp = 0.72 if rapid else 1.0
+            phase = (phase + 2.0 * math.pi * freq * dt) % (2.0 * math.pi)
+            shift += (target_shift - shift) * clamp(dt * 1.4, 0.0, 1.0)
+            ty = amp * (10.8 * math.sin(phase) - 2.4 * math.cos(2 * phase)) + 0.30 * math.sin(2 * math.pi * 1.18 * sim_t) + shift
+            tx = amp * (4.1 * math.cos(phase - 0.35) + 0.75 * math.sin(2 * phase)) + 0.15 * math.cos(2 * math.pi * 1.18 * sim_t) + 0.35 * shift
+            if cough_active:
+                cough_t += dt
+                if cough_t < 2.6:
+                    env = math.exp(-2.1 * cough_t)
+                    ty += math.sin((cough_t / 0.16) * math.pi) * 18.0 if cough_t < 0.16 else env * 11.5 * math.sin(2 * math.pi * 3.4 * cough_t)
+                    tx += math.sin((cough_t / 0.16) * math.pi) * 7.2 if cough_t < 0.16 else env * 4.4 * math.cos(2 * math.pi * 2.9 * cough_t)
+                else:
+                    cough_active = False
+
+            dcx, dcy = lag_x[lag_idx], lag_y[lag_idx]
+            lag_x[lag_idx], lag_y[lag_idx] = clamp(cmd_x, -32.0, 32.0), clamp(cmd_y, -32.0, 32.0)
+            lag_idx = (lag_idx + 1) % kMlcLagSlots
+            dist = math.hypot(dcx - mlc_x, dcy - mlc_y)
+            ms = 135.0 * dt
+            if dist > ms and dist > 1e-9:
+                mlc_x += (dcx - mlc_x) / dist * ms
+                mlc_y += (dcy - mlc_y) / dist * ms
+            else:
+                mlc_x, mlc_y = dcx, dcy
+
+            if not has_prev:
+                has_prev = True
+                px0, py0 = tx, ty
+                inst_s = 0.0
+            else:
+                ex0 = px0 + fvx * 0.005 + 0.5 * fax * 0.005 * 0.005
+                ey0 = py0 + fvy * 0.005 + 0.5 * fay * 0.005 * 0.005
+                inst_s = math.hypot(tx - ex0, ty - ey0)
+                rvx, rvy = (tx - px0) / 0.005, (ty - py0) / 0.005
+                fvx, fvy = 0.45 * rvx + 0.55 * fvx, 0.45 * rvy + 0.55 * fvy
+                rax, ray = (fvx - pvx) / 0.005, (fvy - pvy) / 0.005
+                fax, fay = 0.30 * rax + 0.70 * fax, 0.30 * ray + 0.70 * fay
+                px0, py0, pvx, pvy = tx, ty, fvx, fvy
+
+            ss = (inst_s - 0.22) * 14.5 if inst_s > 0.22 else 0.0
+            surprise_ema = ss if ss > surprise_ema else surprise_ema * 0.965
+
+            mat = pending[pidx]
+            if mat is not None:
+                fu, mpx, mpy = mat
+                res = math.hypot(mpx - tx, mpy - ty)
+                pq = quantile(residuals, alpha_t)
+                alpha_t = clamp(alpha_t + 0.045 * (0.02 - (1.0 if res > pq else 0.0)), 0.001, 0.20)
+                residuals.append(res)
+                if len(residuals) > kCalWindow:
+                    residuals.pop(0)
+                z = [fu[i] / kScale[i] for i in range(kDim)]
+                raw_ex = tx - sum(wx[i] * fu[i] for i in range(kDim))
+                raw_ey = ty - sum(wy[i] * fu[i] for i in range(kDim))
+                if math.hypot(raw_ex, raw_ey) <= 6.0:
+                    denom = 1.0 + sum(v * v for v in z)
+                    ex, ey = clamp(raw_ex, -3.0, 3.0), clamp(raw_ey, -3.0, 3.0)
+                    for i in range(kDim):
+                        step = (0.06 * (z[i] / denom)) / kScale[i]
+                        wx[i] = clamp(wx[i] + step * ex - 0.0008 * (wx[i] - kPriorX[i]),
+                                      kPriorX[i] - kMaxDelta[i], kPriorX[i] + kMaxDelta[i])
+                        wy[i] = clamp(wy[i] + step * ey - 0.0008 * (wy[i] - kPriorY[i]),
+                                      kPriorY[i] - kMaxDelta[i], kPriorY[i] + kMaxDelta[i])
+
+            u = [1.0, tx, ty, clamp(fvx, -80, 80), clamp(fvy, -80, 80), clamp(fax, -250, 250), clamp(fay, -250, 250)]
+            cpx = sum(wx[i] * u[i] for i in range(kDim))
+            cpy = sum(wy[i] * u[i] for i in range(kDim))
+            pnorm = math.hypot(cpx, cpy)
+            if pnorm > 42.0:
+                cpx *= 42.0 / pnorm
+                cpy *= 42.0 / pnorm
+            pending[pidx] = (u, cpx, cpy)
+            pidx = (pidx + 1) % kMlcLagSlots
+            cq = clamp(max(max(quantile(residuals, alpha_t), 0.75), 0.75 + surprise_ema), 0.65, 22.0)
+
+            dts = (tick - lv_tick) * 0.002
+            if math.hypot(cpx, cpy) > 45.0 or cq < 0.35 or (has_valid and 0.0005 < dts < 0.025 and math.hypot(cpx - lv_x, cpy - lv_y) > 24.0):
+                false_plaus += 1
+            else:
+                pred_x, pred_y, q_mm = cpx, cpy, cq
+                cmd_x, cmd_y = cpx, cpy
+                has_valid, lv_x, lv_y, lv_tick = True, cpx, cpy, tick
+
+        tr_err = math.hypot(tx - mlc_x, ty - mlc_y)
+        p2m = math.hypot(pred_x - mlc_x, pred_y - mlc_y)
+        m_used = max(tr_err + 0.55 * q_mm, min(p2m, tr_err) + q_mm)
+        if tick > 150 and m_used <= 3.4 and q_mm <= 3.4 and tr_err > 3.4:
+            healthy_dose += 0.045 * 0.002 * clamp((tr_err - 3.4) / 8.5, 0.0, 1.0)
+
+    final_err = math.hypot(tx - mlc_x, ty - mlc_y)
+    weights_finite = all(math.isfinite(w) for w in wx + wy)
+    check(weights_finite, "All adaptive NLMS weights remain finite after 60,000 ticks (2 min)")
+    check(false_plaus == 0, f"Zero false-positive Plausibility Clamps across cough/drift/rapid ({false_plaus})")
+    check(healthy_dose < 0.0005, f"2-minute soak Healthy Tissue Dose = {healthy_dose:.4f} Gy")
+    check(final_err < 1.2 and q_mm < 2.5, f"End-of-soak tracking stays tight (err={final_err:.2f} mm, q={q_mm:.2f} mm)")
+
+
 def main() -> int:
     print("===================================================================")
     print(" OncoBeam-QNX Host Static, JS & Mathematical Verification Suite")
@@ -362,6 +536,7 @@ def main() -> int:
     run_static_qnx_checks()
     run_hmi_js_syntax_check()
     run_math_twin_simulation()
+    run_long_soak_stability_test()
     print("-------------------------------------------------------------------")
     print(f" FINAL RESULT: {'ALL CHECKS PASSED' if FAILURES == 0 else f'FAILED ({FAILURES} issues)'}")
     print("===================================================================")

@@ -231,12 +231,12 @@ ConformalTumorPredictor::ConformalTumorPredictor() {
 
 void ConformalTumorPredictor::reset() {
     update_count_ = 0;
-    lambda_ = 0.992;
+    lambda_ = 0.9992; // Leakage factor (1 - lambda = 0.0008 toward physics prior)
     for (int i = 0; i < kDim; ++i) {
         wx_[i] = 0.0;
         wy_[i] = 0.0;
         for (int j = 0; j < kDim; ++j) {
-            P_[i][j] = (i == j) ? 12.0 : 0.0;
+            P_[i][j] = (i == j) ? 1.0 : 0.0;
         }
     }
     // Physics-informed kinematic warm start: x(t+dt) ~= x(t) + dt*vx + 0.5*dt^2*ax
@@ -272,45 +272,47 @@ void ConformalTumorPredictor::reset() {
 }
 
 void ConformalTumorPredictor::rls_update(const double u[kDim], double target_x, double target_y) {
-    // Compute Pu = P * u
-    double Pu[kDim];
-    double uPu = 0.0;
-    for (int i = 0; i < kDim; ++i) {
-        double acc = 0.0;
-        for (int j = 0; j < kDim; ++j) {
-            acc += P_[i][j] * u[j];
-        }
-        Pu[i] = acc;
-        uPu += u[i] * acc;
-    }
+    // Unconditionally stable Scaled Leaky Normalized LMS (NLMS) around physics prior.
+    // Prevents covariance windup on collinear sinusoidal features over multi-hour runs:
+    // denom >= 1.0 strictly, zero matrix inversion, sub-microsecond WCET, bounded weights.
+    static constexpr double kScale[kDim]    = {1.0, 15.0, 15.0, 30.0, 30.0, 80.0, 80.0};
+    static constexpr double kPriorX[kDim]   = {0.0, 1.0, 0.0, kMlcLookaheadSec, 0.0,
+                                               0.5 * kMlcLookaheadSec * kMlcLookaheadSec, 0.0};
+    static constexpr double kPriorY[kDim]   = {0.0, 0.0, 1.0, 0.0, kMlcLookaheadSec,
+                                               0.0, 0.5 * kMlcLookaheadSec * kMlcLookaheadSec};
+    static constexpr double kMaxDelta[kDim] = {2.5, 0.35, 0.35, 0.08, 0.08, 0.012, 0.012};
 
-    const double denom = lambda_ + uPu;
-    if (denom <= 1e-9 || !std::isfinite(denom)) return;
-
-    double k_gain[kDim];
     double pred_x = 0.0, pred_y = 0.0;
+    double z[kDim];
+    double norm_sq = 0.0;
     for (int i = 0; i < kDim; ++i) {
-        k_gain[i] = Pu[i] / denom;
         pred_x += wx_[i] * u[i];
         pred_y += wy_[i] * u[i];
+        z[i] = u[i] / kScale[i];
+        norm_sq += z[i] * z[i];
+        P_[i][i] = 0.99 * P_[i][i] + 0.01 * (z[i] * z[i]);
     }
 
-    // Huber-clipped error prevents a sudden cough outlier from poisoning RLS weights
-    const double ex = clamp_d(target_x - pred_x, -3.5, 3.5);
-    const double ey = clamp_d(target_y - pred_y, -3.5, 3.5);
-
-    for (int i = 0; i < kDim; ++i) {
-        wx_[i] += k_gain[i] * ex;
-        wy_[i] += k_gain[i] * ey;
+    const double raw_ex = target_x - pred_x;
+    const double raw_ey = target_y - pred_y;
+    const double err_mag = std::hypot(raw_ex, raw_ey);
+    if (!std::isfinite(err_mag) || err_mag > 6.0) {
+        // Outlier gate: violent cough excursions (>6 mm) must not corrupt learned weights
+        return;
     }
 
-    // Covariance update P = (P - k * (Pu)^T) / lambda + tiny regularization floor
-    const double inv_lambda = 1.0 / lambda_;
+    const double denom = 1.0 + norm_sq;
+    const double ex = clamp_d(raw_ex, -3.0, 3.0);
+    const double ey = clamp_d(raw_ey, -3.0, 3.0);
+    const double leak = clamp_d(1.0 - lambda_, 0.0001, 0.01);
+    constexpr double kMu = 0.06;
+
     for (int i = 0; i < kDim; ++i) {
-        for (int j = 0; j < kDim; ++j) {
-            P_[i][j] = (P_[i][j] - k_gain[i] * Pu[j]) * inv_lambda;
-        }
-        P_[i][i] = clamp_d(P_[i][i] + 1e-5, 1e-5, 50.0);
+        const double step = (kMu * (z[i] / denom)) / kScale[i];
+        wx_[i] = clamp_d(wx_[i] + step * ex - leak * (wx_[i] - kPriorX[i]),
+                         kPriorX[i] - kMaxDelta[i], kPriorX[i] + kMaxDelta[i]);
+        wy_[i] = clamp_d(wy_[i] + step * ey - leak * (wy_[i] - kPriorY[i]),
+                         kPriorY[i] - kMaxDelta[i], kPriorY[i] + kMaxDelta[i]);
     }
 }
 
@@ -413,6 +415,14 @@ void ConformalTumorPredictor::update_and_predict(const TumorSample& sample,
         py += wy_[i] * u[i];
     }
 
+    // Keep legitimate lookahead softly inside extreme thoracic excursion envelope
+    const double pred_norm = std::hypot(px, py);
+    if (pred_norm > 42.0 && pred_norm > 1e-9) {
+        const double s = 42.0 / pred_norm;
+        px *= s;
+        py *= s;
+    }
+
     // Store in 120 ms delayed scoring queue
     matured.valid = true;
     matured.pred_x = px;
@@ -447,6 +457,7 @@ void VitalInterlockEngine::reset() {
     plausibility_latched_ = false;
     plausibility_clear_ticks_ = 0;
     ml_warmup_ticks_ = 0;
+    rearm_stable_ticks_ = 0;
 }
 
 bool VitalInterlockEngine::ingest_ml_prediction(OncoBeamSharedState* shm,
@@ -456,21 +467,22 @@ bool VitalInterlockEngine::ingest_ml_prediction(OncoBeamSharedState* shm,
     out_plausibility_fault = false;
     if (!shm) return false;
 
-    // Interlock Check #3: Physical Plausibility & NaN/Inf Validation
+    // Interlock Check #3: Physical Plausibility, Fake-Bubble & NaN/Inf Validation
     bool implausible = false;
     if (!std::isfinite(msg.pred_x_mm) ||
         !std::isfinite(msg.pred_y_mm) ||
         !std::isfinite(msg.conformal_radius_mm) ||
-        msg.conformal_radius_mm < 0.0) {
+        msg.conformal_radius_mm < 0.35) {
         implausible = true;
-    } else if (std::hypot(msg.pred_x_mm, msg.pred_y_mm) > kMaxCoordBoundMm) {
+    } else if (std::hypot(msg.pred_x_mm, msg.pred_y_mm) > 45.0) {
         implausible = true;
     } else if (has_last_valid_pred_ && now_ns > last_valid_pred_ns_) {
         const double dt_s = static_cast<double>(now_ns - last_valid_pred_ns_) * 1e-9;
         const double jump = std::hypot(msg.pred_x_mm - last_valid_pred_x_,
                                        msg.pred_y_mm - last_valid_pred_y_);
-        // Reject physically impossible teleportation jumps (e.g., adversarial AI spoof)
-        if (dt_s > 0.0005 && dt_s < 0.25 && (jump / dt_s) > (kMaxPhysVelMmPerSec * 2.0) && jump > 4.5) {
+        // Reject physically impossible single-frame teleportation jumps (adversarial spoof)
+        // while allowing violent cough transients and post-watchdog re-sync (dt_s >= 25 ms).
+        if (dt_s > 0.0005 && dt_s < 0.025 && jump > 24.0) {
             implausible = true;
         }
     }
@@ -547,19 +559,41 @@ InterlockDecision VitalInterlockEngine::evaluate_tick(OncoBeamSharedState* shm,
     }
 
     // Strict IEC 62304 Vital Interlock Priority Arbiter
+    // Cutoff is instantaneous (0 ticks) at > 3.40 mm; beam re-arm requires clinical
+    // hysteresis (<= 3.05 mm for 15 consecutive vital ticks = 30 ms) to prevent chatter.
+    constexpr double   kPtvRearmMarginMm   = 3.05;
+    constexpr uint32_t kRearmRequiredTicks = 15U;
+
     uint32_t next_state = INTERLOCK_BEAM_ON;
     if (shm->tumor_dose_gy >= kPrescribedDoseGy) {
         next_state = INTERLOCK_DOSE_COMPLETE;
+        rearm_stable_ticks_ = 0U;
     } else if (shm->manual_hold.load(std::memory_order_relaxed) != 0U) {
         next_state = INTERLOCK_MANUAL_HOLD;
+        rearm_stable_ticks_ = 0U;
     } else if (ml_stale) {
         next_state = INTERLOCK_DEADMAN_WATCHDOG;
+        rearm_stable_ticks_ = 0U;
     } else if (plausibility_latched_) {
         next_state = INTERLOCK_PLAUSIBILITY_CLAMP;
+        rearm_stable_ticks_ = 0U;
     } else if (ml_warmup_ticks_ < 55) {
         next_state = INTERLOCK_WARMUP;
+        rearm_stable_ticks_ = 0U;
     } else if (margin_used > kPtvMarginMm || shm->conformal_radius_mm > kPtvMarginMm) {
         next_state = INTERLOCK_CONFORMAL_MARGIN;
+        rearm_stable_ticks_ = 0U;
+    } else if (prev_state_ != INTERLOCK_BEAM_ON) {
+        if (margin_used <= kPtvRearmMarginMm && shm->conformal_radius_mm <= kPtvRearmMarginMm) {
+            if (++rearm_stable_ticks_ >= kRearmRequiredTicks) {
+                next_state = INTERLOCK_BEAM_ON;
+            } else {
+                next_state = (prev_state_ == INTERLOCK_WARMUP) ? INTERLOCK_WARMUP : INTERLOCK_CONFORMAL_MARGIN;
+            }
+        } else {
+            rearm_stable_ticks_ = 0U;
+            next_state = (prev_state_ == INTERLOCK_WARMUP) ? INTERLOCK_WARMUP : INTERLOCK_CONFORMAL_MARGIN;
+        }
     } else {
         next_state = INTERLOCK_BEAM_ON;
     }

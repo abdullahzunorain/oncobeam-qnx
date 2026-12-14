@@ -155,6 +155,7 @@ private:
     bool     plausibility_latched_;
     uint32_t plausibility_clear_ticks_;
     uint32_t ml_warmup_ticks_;
+    uint32_t rearm_stable_ticks_;
 };
 
 // ============================================================================

@@ -196,7 +196,7 @@ void apply_fault_action(OncoBeamSharedState* shm, const std::string& type) {
         shm->scenario_trigger_seq.fetch_add(1U, std::memory_order_relaxed);
         send_beam_devctl_cmd(FAULT_CMD_NORMAL);
     } else if (type == "spoof") {
-        shm->ai_spoof_countdown.store(30U, std::memory_order_relaxed);
+        shm->ai_spoof_countdown.store(180U, std::memory_order_relaxed);
         send_beam_devctl_cmd(FAULT_CMD_AI_SPOOF);
     } else if (type == "kill_ml") {
         shm->kill_ml_seq.fetch_add(1U, std::memory_order_relaxed);
@@ -430,8 +430,8 @@ int run_supervisor_hmi_role(const char* self_exe_path, uint16_t http_port) {
         pid_t dead = waitpid(-1, &status, WNOHANG);
         while (dead > 0) {
             if (dead == pid_ml) {
-                // Wait 260 ms so judges clearly witness the 25ms Dead-Man Watchdog cutoff before respawn!
-                struct timespec demo_pause{0, 260000000L};
+                // Hold 450 ms so judges clearly witness the 25ms Dead-Man Watchdog cutoff before respawn!
+                struct timespec demo_pause{0, 450000000L};
                 nanosleep(&demo_pause, nullptr);
 
                 const uint64_t t_spawn0 = monotonic_now_ns();

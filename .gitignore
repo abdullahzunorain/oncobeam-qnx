@@ -17,6 +17,8 @@ qnx/*.bin
 # Third-party QNX classroom training materials & local planning notes (keep out of public repo)
 qnx-guides/
 QNX_Hackathon_Gap_Analysis_and_5_MVP_Proposals.md
+.claude/
+extra-notes-file-exchange.txt
 
 # OS / Editor clutter
 .DS_Store

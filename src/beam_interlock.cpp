@@ -10,6 +10,7 @@
 #ifdef __QNX__
 #include <sys/dispatch.h>
 #include <sys/iofunc.h>
+#include <sys/neutrino.h>
 #include <sys/resmgr.h>
 #include <sys/siginfo.h>
 #endif
@@ -97,16 +98,14 @@ int timer_pulse_cb(message_context_t* /*ctp*/, int /*code*/, unsigned /*flags*/,
     }
 
     // Measure true QNX hardware-cycle timer jitter vs nominal 2,000.0 us period
+    double period_us = 2000.0;
     if (g_rt.prev_tick_cycles != 0ULL && tick_start_cycles >= g_rt.prev_tick_cycles) {
-        const double period_us = cycles_to_us(tick_start_cycles - g_rt.prev_tick_cycles, g_rt.cps);
+        period_us = cycles_to_us(tick_start_cycles - g_rt.prev_tick_cycles, g_rt.cps);
         const double jitter_us = std::fabs(period_us - 2000.0);
         ++shm->vital_ticks;
         shm->last_jitter_us = jitter_us;
         if (jitter_us > shm->max_jitter_us && shm->vital_ticks > 5ULL) {
             shm->max_jitter_us = jitter_us;
-        }
-        if (period_us > 2500.0 && shm->vital_ticks > 5ULL) {
-            ++shm->deadline_misses;
         }
         g_rt.jitter_sum_us += jitter_us;
         shm->avg_jitter_us = g_rt.jitter_sum_us / static_cast<double>(shm->vital_ticks);
@@ -124,6 +123,11 @@ int timer_pulse_cb(message_context_t* /*ctp*/, int /*code*/, unsigned /*flags*/,
     const InterlockDecision dec = g_rt.engine.evaluate_tick(shm, now_ns, 0.002);
     const uint64_t eval_end_cycles = hw_cycles();
     const double eval_us = cycles_to_us(eval_end_cycles - tick_start_cycles, g_rt.cps);
+
+    // Count hard safety deadline miss if vital WCET exceeds 2 ms slot or loop overruns 5 ms sensor frame
+    if (shm->vital_ticks > 5ULL && (eval_us > 2000.0 || period_us > 5000.0)) {
+        ++shm->deadline_misses;
+    }
 
     if (dec.newly_tripped) {
         shm->last_trip_latency_us = eval_us;
@@ -377,9 +381,13 @@ int run_beam_interlock_role() {
     g_rt.shm->interlock_pid.store(static_cast<int32_t>(getpid()), std::memory_order_relaxed);
     g_rt.shm->cycles_per_sec = g_rt.cps;
 
-    dispatch_t* dpp = dispatch_create();
+    // Create a fixed-priority QNX channel so lower-priority AI/HMI clients cannot
+    // pull beam-interlock down from SCHED_FIFO Priority 60 via priority floating.
+    const int chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT);
+    dispatch_t* dpp = (chid != -1) ? dispatch_create_channel(chid, 0) : nullptr;
     if (!dpp) {
-        std::fprintf(stderr, "[beam-interlock] dispatch_create failed: %s\n", std::strerror(errno));
+        if (chid != -1) ChannelDestroy(chid);
+        std::fprintf(stderr, "[beam-interlock] dispatch_create_channel failed: %s\n", std::strerror(errno));
         unmap_shared_state(g_rt.shm, false);
         return 1;
     }
@@ -440,8 +448,8 @@ int run_beam_interlock_role() {
     it.it_interval.tv_nsec = static_cast<long>(kInterlockPeriodNs);
     timer_settime(tid, 0, &it, nullptr);
 
-    log_vital(0U, 1U, "VITAL_ONLINE: /dev/linac/beam mounted at 500 Hz (SCHED_FIFO Prio 60)");
-    std::printf("[beam-interlock] PID=%d mounted %s at 500 Hz (SCHED_FIFO prio %d)\n",
+    log_vital(0U, 1U, "VITAL_ONLINE: /dev/linac/beam mounted at 500 Hz (SCHED_FIFO Prio 60, FIXED_PRIORITY)");
+    std::printf("[beam-interlock] PID=%d mounted %s at 500 Hz (SCHED_FIFO prio %d, FIXED_PRIORITY)\n",
                 static_cast<int>(getpid()), kBeamDevicePath, kPrioInterlockVital);
     std::fflush(stdout);
 

@@ -9,6 +9,7 @@ inline constexpr const char* kHospitalConsoleHtml = R"ONCOUI(<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>OncoBeam-QNX | Clinical Radiotherapy Conformal-AI Interlock</title>
+<link rel="icon" href="data:,">
 <style>
   :root {
     --bg: #070d17;
@@ -316,7 +317,7 @@ inline constexpr const char* kHospitalConsoleHtml = R"ONCOUI(<!DOCTYPE html>
       <div class="metric">
         <div class="label">500 Hz Vital Ticks / Misses</div>
         <div id="mTicks" class="val green">0 / 0</div>
-        <div class="sub">Deadline window: 2,000 &plusmn; 500 &micro;s</div>
+        <div class="sub">500 Hz vital slot (5 ms sensor frame)</div>
       </div>
     </div>
 

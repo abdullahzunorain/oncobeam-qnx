@@ -1,114 +1,101 @@
-# OncoBeam-QNX — Complete End-to-End Build, Run, Test, Debug & Submission Guide
+# OncoBeam-QNX — Start-to-Finish CLI Guide (Lenovo Laptop · Windows · QNX SDP 8.0)
 
-> **Project:** `OncoBeam-QNX` — Conformal-AI Robotic Radiotherapy Beam-Gating Interlock on QNX OS 8.0  
-> **Host Machine:** Windows 64-bit (`C:\Users\lenovo\Desktop\QNX-hackathon`)  
-> **Toolchain:** QNX SDP 8.0 (`C:\Users\lenovo\qnx800`) · `QnxRecMake` (`q++`) · VS Code QNX Toolkit (`qnx.qnx-vscode`) · QNX Momentics IDE 8.0.3  
-> **Target VM:** Oracle VirtualBox `vbox-qnx800-x86_64` (`192.168.56.101:8000`)  
-> **Hackathon Deadline:** December 16, 2026 @ 12:00 AM GMT+5 (Dec 15 @ 2:00 PM ET)
+> **Starting Point Assumption:** You have **just opened VS Code** in `C:\Users\lenovo\Desktop\QNX-hackathon` on your Lenovo laptop and have **not run any command yet**.  
+> **Important Rule on Terminals:** Every step below is clearly labeled as either **`[Command Prompt — cmd.exe]`** or **`[PowerShell]`**. Follow the exact terminal type shown—QNX's `qnxsdp-env.bat` requires **Command Prompt (`cmd.exe`)**, while `Invoke-RestMethod` / `Get-ChildItem` use **PowerShell**.
 
 ---
 
-## Table of Contents
-1. [Pre-Flight Environment Verification](#1-pre-flight-environment-verification)
-2. [Building the Project (`x86_64` + `aarch64le`)](#2-building-the-project-x86_64--aarch64le)
-3. [Running All 3 Testing Layers](#3-running-all-3-testing-layers)
-4. [Running the Live 4-Process System & Hospital Console](#4-running-the-live-4-process-system--hospital-console)
-5. [Verifying Native QNX 8.0 Microkernel Internals](#5-verifying-native-qnx-80-microkernel-internals)
-6. [Complete Debugging Guide (VS Code GDB, Momentics IDE & QNX CLI)](#6-complete-debugging-guide-vs-code-gdb-momentics-ide--qnx-cli)
-7. [Troubleshooting Handbook (Common Issues & 1-Line Fixes)](#7-troubleshooting-handbook-common-issues--1-line-fixes)
-8. [Git Commit & GitHub Open-Source Push Guide](#8-git-commit--github-open-source-push-guide)
-9. [3-Minute YouTube Demo Recording Script](#9-3-minute-youtube-demo-recording-script)
-10. [Devpost Submission Checklist (Zero Disqualification)](#10-devpost-submission-checklist-zero-disqualification)
+## Step 0: Open Two Terminals Inside VS Code
+1. Open VS Code in `C:\Users\lenovo\Desktop\QNX-hackathon`.
+2. Press **`Ctrl + ~`** (backtick) to open the bottom terminal panel.
+3. Click the small **`v` arrow next to `+`** (top-right of the terminal panel) and select **Command Prompt** → this is **Terminal 1 (`cmd.exe`)** (used for QNX builds, `secpolcompile`, `scp`, and launching the app).
+4. Click **`+`** again and open **PowerShell** → this is **Terminal 2 (`PowerShell`)** (used for verifying files, running REST API tests, checking QNX shell commands, and pushing to GitHub).
+
+*(Tip: If VS Code's `ms-vscode.makefile-tools` extension shows any warning popups, disable it—`qnx.qnx-vscode` handles all QNX Makefiles.)*
 
 ---
 
-## 1. Pre-Flight Environment Verification
+## Step 1: Boot the QNX 8.0 VirtualBox VM (`vbox-qnx800-x86_64`)
 
-Run these checks on your **Lenovo laptop** before building or recording:
-
-### 1.1 Boot & Verify `vbox-qnx800-x86_64`
-1. Open **VS Code** on `C:\Users\lenovo\Desktop\QNX-hackathon`.
-2. Click the **QNX** icon in the left Activity Bar → expand **QNX TARGETS**.
-3. If **`vbox-qnx800-x86_64`** is offline, click the **▶ (Run VM)** icon next to it and wait ~15 seconds until the VirtualBox window prints:
-   ```text
-   ---> Starting slogger2
-   ---> Starting Networking
-   ---> Starting sshd
-   Startup complete
-   QNX vbox-qnx800-x86_64 8.0.0 ... x86pc x86_64
-   ```
-4. Confirm network connectivity from PowerShell on Windows:
-   ```powershell
-   ping -n 2 192.168.56.101
-   ```
-   *(If `192.168.56.101` doesn't reply, click inside the VirtualBox console window, log in as `root` / password `root`, and type `ifconfig` to confirm the `wm0`/`em0` IP address in the `192.168.56.x` range.)*
-
-### 1.2 Prevent VS Code Makefile Conflicts (Important Tip)
-- If VS Code's `ms-vscode.makefile-tools` extension pops up or tries to configure your Makefiles, **disable `ms-vscode.makefile-tools`** for this workspace—**QNX Toolkit (`qnx.qnx-vscode`)** owns all `QnxRecMake` builds.
-
----
-
-## 2. Building the Project (`x86_64` + `aarch64le`)
-
-The project uses native QNX **`QnxRecMake`** (`Makefile` → `nto/Makefile` → `common.mk`) and automatically cross-compiles **two ELF binaries** simultaneously:
-- `nto\x86_64\o\QNX-hackathon` → VirtualBox / QEMU x86_64 target
-- `nto\aarch64\o-le\QNX-hackathon` → Raspberry Pi 4/5 ARM64 target
-
-### Option A — Build Inside VS Code (Recommended)
-1. Press **`Ctrl+Shift+B`** (or **Terminal → Run Build Task...**).
-2. Choose one of the pre-configured tasks in `.vscode/tasks.json`:
-   - **`QNX: build`** (`make`) — **Optimized Release build (`-O2`) — best for final demo & latency benchmarks!**
-   - **`QNX: build debug`** (`make DEBUG=-g OPTIMIZE_TYPE=NONE`) — Debug symbols enabled for VS Code `qnx-gdb` step-through debugging.
-   - **`QNX: clean`** (`make clean`) — Removes all `.o`, `.dep`, and compiled binaries to force a fresh rebuild.
-
-### Option B — Build From **Command Prompt (`cmd.exe`)** *(Not PowerShell!)*
-> **Important:** `call qnxsdp-env.bat` only works in **Command Prompt (`cmd.exe`)**. In VS Code, click the `+` dropdown in the terminal panel and select **Command Prompt**.
-
+Run in **Terminal 1 (`Command Prompt — cmd.exe`)** *(must run inside the VM target directory via `pushd`/`popd`)*:
 ```bat
-cd C:\Users\lenovo\Desktop\QNX-hackathon
+pushd C:\Users\lenovo\qnxprojects\targets\vbox-qnx800-x86_64 && mkqnximage-wrapper.bat --noprompt --run && popd
+```
+*(Or in PowerShell: `Push-Location C:\Users\lenovo\qnxprojects\targets\vbox-qnx800-x86_64; .\mkqnximage-wrapper.bat --noprompt --run; Pop-Location`)*
+Wait ~15 seconds until the VirtualBox window finishes booting and prints:
+```text
+---> Starting slogger2
+---> Starting Networking
+---> Starting sshd
+Startup complete
+QNX vbox-qnx800-x86_64 8.0.0 ... x86pc x86_64
+```
+
+Verify the VM is reachable at **`192.168.56.101`** (still in **Terminal 1 `cmd.exe`**):
+```bat
+ping -n 2 192.168.56.101
+```
+You must see `Reply from 192.168.56.101: bytes=32 time=... TTL=64` with `0% loss`.  
+*(If ping fails, click inside the VirtualBox window, log in as `root` / password `root`, and type `ifconfig` to confirm the VM IP.)*
+
+---
+
+## Step 2: Load QNX SDP 8.0 & Build Both `x86_64` and `aarch64le` Binaries
+
+Run these exact lines in **Terminal 1 (`Command Prompt — cmd.exe`)**:
+```bat
+cd /d C:\Users\lenovo\Desktop\QNX-hackathon
 call C:\Users\lenovo\qnx800\qnxsdp-env.bat
+taskkill /F /IM ntox86_64-gdb.exe 2>nul
+taskkill /F /IM gdb.exe 2>nul
 make clean
 make
 ```
-*(If `make clean` says `cannot remove '.../nto/x86_64/o/QNX-hackathon': Device or resource busy`, stop any active VS Code debug session with `Shift+F5` first, then run `make`.)*
 
-### Verify Build Outputs (In PowerShell)
+### What Success Looks Like
+- Compiles all 6 C++17 modules (`QNX-hackathon.cpp`, `beam_interlock.cpp`, `core_engine.cpp`, `hmi_server.cpp`, `ml_predictor.cpp`, `patient_sim.cpp`) with **`-std=gnu++17 -D_QNX_SOURCE -O2`** and **0 errors / 0 warnings**.
+- Links both QNX 8.0 executables with `-lslog2 -lsocket -lm` and embeds `QNX-hackathon.use` via `usemsg`:
+  - `nto\x86_64\o\QNX-hackathon` *(for VirtualBox `vbox-qnx800-x86_64`)*
+  - `nto\aarch64\o-le\QNX-hackathon` *(for Raspberry Pi / ARM64)*
+
+### Verify Both Compiled Binaries (In **Terminal 2 `PowerShell`**)
 ```powershell
 Get-ChildItem C:\Users\lenovo\Desktop\QNX-hackathon\nto\x86_64\o\QNX-hackathon, C:\Users\lenovo\Desktop\QNX-hackathon\nto\aarch64\o-le\QNX-hackathon | Select-Object FullName, Length, LastWriteTime
 ```
-Both binaries should appear with recent timestamps (`~115–400 KB` release, `~850 KB` debug).
 
-### Optional: Compile the QNX 8.0 Security Policy (`secpol` — In **Command Prompt `cmd.exe`**)
+### Compile the QNX 8.0 Security Policy (`secpol`) (In **Terminal 1 `cmd.exe`**)
 ```bat
-call C:\Users\lenovo\qnx800\qnxsdp-env.bat
 secpolcompile -o qnx\oncobeam_secpol.bin qnx\oncobeam.secpol
+dir qnx\oncobeam_secpol.bin
 ```
-*(Note: QNX 8.0 `secpolcompile` takes the `.secpol` input as a positional argument—do not use `-i`.)*
+Expected: **0 errors, 0 warnings**, creating `qnx\oncobeam_secpol.bin`.
 
 ---
 
-## 3. Running All 3 Testing Layers
+## Step 3: Run Layer 1 Testing — Host Static, JS & 10,000-Tick Math Verification
 
-### Layer 1 — Host Static, JavaScript & 10,000-Tick Mathematical Suite
-Run from PowerShell on Windows (validates all 10 C++/header files, `common.mk`, `secpol`, Hospital Console JS syntax via `node --check`, and a 10,000-tick math twin):
-```powershell
-cd C:\Users\lenovo\Desktop\QNX-hackathon
+Run in **Terminal 1 (`cmd.exe`)** or **Terminal 2 (`PowerShell`)**:
+```bat
+cd /d C:\Users\lenovo\Desktop\QNX-hackathon
 python tests\verify_oncobeam.py
 ```
-**Expected result:**
-- `FINAL RESULT: ALL CHECKS PASSED` (**38 / 38 checks**)
+Expected:
+- **`FINAL RESULT: ALL CHECKS PASSED`** (**38 / 38 checks**)
 - `OncoBeam-QNX Healthy Tissue Dose = 0.0000 Gy`
-- `Counterfactual Naive AI Harm Prevented = 0.0979 Gy`
 - `Empirical Conformal Coverage = 100.0%`
 
-### Layer 2 — On-Target QNX 8.0 Automated IEC 62304 Self-Test (`--role selftest`)
-Upload the compiled x86_64 binary to `vbox-qnx800-x86_64` and run the built-in 10,000-tick C++17 verification suite **natively on QNX OS 8.0** *(run in **PowerShell**; default SSH password is `root`; the `-c aes128-ctr` and `hmac-sha2-256` flags prevent the Windows OpenSSH ↔ VirtualBox `Corrupted MAC on input` error)*:
-```powershell
-scp -c aes128-ctr -o MACs=hmac-sha2-256 C:\Users\lenovo\Desktop\QNX-hackathon\nto\x86_64\o\QNX-hackathon root@192.168.56.101:/tmp/
+---
+
+## Step 4: Deploy to QNX 8.0 VM & Run Layer 2 Testing (`--role selftest`)
+
+Run in **Terminal 1 (`cmd.exe`)** *(default QNX VM SSH password is `root`; the `-c aes128-ctr` and `hmac-sha2-256` options avoid Windows OpenSSH ↔ VirtualBox MAC corruption)*:
+
+```bat
+scp -c aes128-ctr -o MACs=hmac-sha2-256 nto\x86_64\o\QNX-hackathon root@192.168.56.101:/tmp/
 ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "chmod +x /tmp/QNX-hackathon && /tmp/QNX-hackathon --role selftest"
 ```
-> **Zero-SSH Alternative (If SSH still rejects packets):** Simply launch once via VS Code **`Ctrl+F5`** (which uploads `QNX-hackathon` over `qconn` port `8000` into `/tmp/QNX-hackathon` or `/root/QNX-hackathon`), stop it (`Shift+F5`), then click inside the **VirtualBox QNX console window** (`root` / `root`) and run `./QNX-hackathon --role selftest`!
-**Expected output on QNX 8.0:**
+
+### Expected Output Directly From QNX OS 8.0
 ```text
 ==================================================================
  OncoBeam-QNX IEC 62304 Deterministic Self-Test Suite (10,000 Ticks)
@@ -127,39 +114,23 @@ ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "chmod +x /tmp/QNX-hackat
 ==================================================================
 ```
 
-### Layer 3 — Live End-to-End Integration & Fault-Injection Testing
-Run the live 4-process system (Step 4 below) and verify every API & fault scenario:
-```powershell
-# Verify JSON API directly from Windows PowerShell while OncoBeam-QNX is running:
-Invoke-RestMethod http://192.168.56.101:8080/api/state | ConvertTo-Json -Depth 3
-
-# Trigger faults programmatically via REST API (optional automation test):
-Invoke-RestMethod -Method Post "http://192.168.56.101:8080/api/fault?type=cough"
-Start-Sleep -Seconds 2
-Invoke-RestMethod -Method Post "http://192.168.56.101:8080/api/fault?type=spoof"
-Start-Sleep -Seconds 2
-Invoke-RestMethod -Method Post "http://192.168.56.101:8080/api/fault?type=kill_ml"
-Start-Sleep -Seconds 2
-Invoke-RestMethod -Method Post "http://192.168.56.101:8080/api/fault?type=reset"
-```
+> **Zero-SSH Fallback (ONLY if `scp`/`ssh` still says `Corrupted MAC on input`):**
+> 1. In **VS Code**, press **`Ctrl+F5`** (*Run Without Debugging*). VS Code uploads `QNX-hackathon` to the VM over **QNX `qconn` port `8000`** (zero SSH!) and starts it immediately—skip ahead to **Step 5B** to open `http://192.168.56.101:8080`.
+> 2. To run `--role selftest` without SSH, click inside the **VirtualBox QNX console window** (`root` / `root`), find where VS Code uploaded it (`find / -name QNX-hackathon 2>/dev/null`), and run `<path>/QNX-hackathon --role selftest`.
+> 3. *(Permanent VirtualBox SSH fix: stop VM → VirtualBox Settings → Network → Adapter 1 → Advanced → switch Adapter Type between `Intel PRO/1000 MT Desktop` and `Paravirtualized Network (virtio-net)` → restart VM.)*
 
 ---
 
-## 4. Running the Live 4-Process System & Hospital Console
+## Step 5: Launch the Live 4-Process `OncoBeam-QNX` System & Hospital Console
 
-### Start the System (Choose Either Method)
-
-#### Method 1 — Directly Inside VS Code (Zero-SSH, Uses QNX `qconn` Port 8000 — Easiest!)
-1. Press **`Ctrl+F5`** (*Run → Run Without Debugging*).
-2. If you press **`F5`** instead, VS Code pauses at `main()` (because `.vscode/launch.json` has `"stopAtEntry": true`)—simply press **`F5` (Continue)** once.
-
-#### Method 2 — Via PowerShell SSH (Cleanest for Split-Screen Video Recording)
-```powershell
-ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "/tmp/QNX-hackathon"
+### 5A — Start the Application (In **Terminal 1 `cmd.exe`**)
+First clear any stray leftover process, then start `OncoBeam-QNX`:
+```bat
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "slay -f QNX-hackathon 2>/dev/null; /tmp/QNX-hackathon"
 ```
-*(Need a different HTTP port? Run `/tmp/QNX-hackathon --port 9090`.)*
+*(Or press **`Ctrl+F5`** in VS Code if using `qconn` instead of SSH.)*
 
-### Expected Startup Banner
+You should see all 4 isolated microkernel processes start cleanly:
 ```text
 ==================================================================
  OncoBeam-QNX | Conformal-AI Robotic Radiotherapy Interlock (QNX 8.0)
@@ -169,179 +140,152 @@ ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "/tmp/QNX-hackathon"
 [ml-predictor] PID=... connected to /dev/linac/beam (Online RLS + Adaptive Conformal Inference, prio 20)
 [hmi-http] Clinical Console listening on http://0.0.0.0:8080 (VM: http://192.168.56.101:8080)
 ```
+Leave **Terminal 1** running while you test! *(Press `Ctrl+C` in Terminal 1 later to shut down safely.)*
 
-### Open the Live Clinical Console
-Open **Chrome** or **Edge** on Windows and go to:
+### 5B — Open the Live Hospital Radiotherapy Console in Browser
+Open **Chrome** or **Edge** on your Lenovo laptop and navigate to:
 > **`http://192.168.56.101:8080`**
 
-### Interactive Fault Verification Checklist
-| Button to Click | Expected Behavior in Browser |
-| :--- | :--- |
-| *(Initial 1 sec)* | `WARMUP_CALIBRATING` → **`BEAM ON (SAFE)`**; green Conformal Safety Bubble tracks the moving blue lung tumor; Tumor Dose climbs toward `2.000 Gy`; Healthy Tissue Dose stays **`0.0000 Gy`**. |
-| **`1. Trigger Patient Cough`** | Tumor jolts 18 mm → Conformal Bubble immediately expands **RED** → top badge flashes `INTERLOCK: TRIP_CONFORMAL_MARGIN` → Healthy Tissue stays **`0.0000 Gy`** while orange **Harm Prevented** bar rises! After ~2.5s cough settles, beam resumes automatically. |
-| **`2. Inject Adversarial AI Spoof`** | Rogue AI sends fake `(44.5, -39.5)` with fake `0.25 mm` confidence → Vital Plausibility Clamp immediately triggers **`TRIP_PLAUSIBILITY_CLAMP`**! |
-| **`3. Kill AI Process (kill -9)`** | Real `SIGKILL` destroys `ml-predictor` → `TRIP_DEADMAN_WATCHDOG` cuts beam → status briefly shows `RECOVERING` → Supervisor respawns a **brand-new `ml-predictor` PID** in `<50 ms` and `ML RESTARTS` increments! |
-| **`4. Toggle CPU Stress Storm`** | Supervisor status changes to `CPU STORM` (2 background threads at Prio 8) → 500 Hz QNX Jitter Oscilloscope (Prio 60) keeps **0 deadline misses**! Click again to turn off. |
-| **`5. Baseline Drift Shift`** | Tumor baseline shifts 6.8 mm; Online RLS + ACI smoothly adapts and re-enables safe tracking. |
-| **`Reset Clinical Session`** | Resets Tumor Dose, Healthy Dose, trips, and jitter stats back to clean `0.000` values. |
-
-### Stopping Cleanly
-Press **`Ctrl+C`** in the terminal running `/tmp/QNX-hackathon`. The supervisor cleanly terminates all 3 child processes, latches `/dev/linac/beam` OFF, unmounts it, and unlinks `/oncobeam_shm`.
+Test every live clinical & fault-injection scenario in the browser:
+1. Wait ~1 second for `WARMUP_CALIBRATING` → **`BEAM ON (SAFE)`** (green Conformal Bubble tracking the blue moving lung tumor; Tumor Dose climbing; Healthy Tissue locked at **`0.0000 Gy`**).
+2. Click **`1. Trigger Patient Cough`** → Bubble flashes **RED** → `TRIP_CONFORMAL_MARGIN` cuts beam in microseconds → Healthy Tissue stays **`0.0000 Gy`** while the orange bar shows how much radiation an unprotected AI would have leaked!
+3. Click **`2. Inject Adversarial AI Spoof`** → Rogue AI lies about coordinates and confidence (`0.25 mm`) → Vital Plausibility Clamp immediately latches **`TRIP_PLAUSIBILITY_CLAMP`**.
+4. Click **`3. Kill AI Process (kill -9)`** → Real `SIGKILL` destroys `ml-predictor` → `TRIP_DEADMAN_WATCHDOG` cuts beam → Watch the `ml-predictor` PID number change to a **brand-new PID** and `ML RESTARTS` increment!
+5. Click **`4. Toggle CPU Stress Storm`** → Priority-8 CPU load floods VM cores → Priority-60 QNX Jitter Oscilloscope holds **0 deadline misses**. Click again to stop storm.
+6. Click **`Reset Clinical Session`** to reset all counters cleanly before demo recording.
 
 ---
 
-## 5. Verifying Native QNX 8.0 Microkernel Internals
+## Step 6: Layer 3 Testing — Live CLI Verification & Native QNX 8.0 Proofs
 
-While `OncoBeam-QNX` is running, open either a **second PowerShell window** (using the SSH cipher/MAC flags below) **OR** click directly inside the **VirtualBox QNX console window** (`root` / `root`) and run the inner commands directly:
+While **Terminal 1** is running `OncoBeam-QNX`, run these commands in **Terminal 2 (`PowerShell`)**:
 
+### 6A — Automated REST API & Fault Tests (From Windows PowerShell)
 ```powershell
-# 1. Show QNX OS 8.0 kernel info
+# Inspect live JSON telemetry directly from QNX io-sock HTTP server
+Invoke-RestMethod http://192.168.56.101:8080/api/state | Select-Object beam_enabled, interlock_state, tumor_dose_gy, healthy_dose_gy, naive_healthy_dose_gy, conformal_radius_mm, last_jitter_us, deadline_misses, audit_chain_valid
+
+# Trigger Patient Cough, Spoof, SIGKILL, and Reset from CLI
+Invoke-RestMethod -Method Post "http://192.168.56.101:8080/api/fault?type=cough"
+Start-Sleep -Seconds 2
+Invoke-RestMethod -Method Post "http://192.168.56.101:8080/api/fault?type=spoof"
+Start-Sleep -Seconds 2
+Invoke-RestMethod -Method Post "http://192.168.56.101:8080/api/fault?type=kill_ml"
+Start-Sleep -Seconds 2
+Invoke-RestMethod -Method Post "http://192.168.56.101:8080/api/fault?type=reset"
+```
+
+### 6B — Native QNX 8.0 Microkernel Inspection Commands (In **Terminal 2 `PowerShell`**)
+*(If not using SSH, run the inner commands in quotes directly inside the VirtualBox QNX console window after logging in as `root` / `root`!)*
+```powershell
+# 1. Confirm QNX OS 8.0 kernel
 ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "uname -a"
 
-# 2. Prove 4 separate QNX PIDs & exact SCHED_FIFO priorities (60, 35, 20, 10)
+# 2. Prove 4 isolated QNX PIDs & exact fixed SCHED_FIFO priorities (60f, 35f, 20f, 10f, 8f)
+#    (beam-interlock uses _NTO_CHF_FIXED_PRIORITY so lower-priority clients can never lower 60f!)
 ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "pidin -p QNX-hackathon -F '%a %b %N %p %H'"
 
-# 3. Verify custom QNX Resource Manager exists in /dev pathspace & read live JSON via POSIX cat!
+# 3. Read live clinical safety telemetry straight from your custom QNX Resource Manager!
 ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "ls -l /dev/linac/beam && cat /dev/linac/beam"
 
-# 4. Verify zero-copy POSIX shared memory object in /dev/shmem
+# 4. Verify zero-copy POSIX shared memory object
 ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "ls -l /dev/shmem/oncobeam_shm"
 
-# 5. View hardware-timestamped QNX slog2 structured clinical safety logs
+# 5. View structured QNX slog2 clinical safety audit logs
 ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "slog2info -b oncobeam_vital"
 
-# 6. View embedded QNX usemsg help text (from QNX-hackathon.use)
+# 6. View embedded QNX usemsg help text
 ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "use /tmp/QNX-hackathon"
-
-# 7. (Optional Live Chaos From CLI) Manually kill ml-predictor PID from shell!
-# Look up the Prio-20 PID from pidin above, then run:
-# ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "kill -9 <ML_PID>"
-# Re-run pidin 1 second later to watch the brand-new respawned PID!
-```
-
-*(Running directly inside the **VirtualBox QNX console window**? Just type `uname -a`, `pidin -p QNX-hackathon -F "%a %b %N %p %H"`, `cat /dev/linac/beam`, `slog2info -b oncobeam_vital` directly with zero SSH needed!)*
-
----
-
-## 6. Complete Debugging Guide (VS Code GDB, Momentics IDE & QNX CLI)
-
-### 6.1 Debugging Step-by-Step in VS Code (`qnx-gdb`)
-Because `OncoBeam-QNX` spawns 4 separate processes, GDB attaches to whichever process you start:
-1. Build with debug symbols: **`Ctrl+Shift+B` → `QNX: build debug`**.
-2. **To debug the core Conformal AI / Vital Interlock math cleanly in ONE process:**
-   - Temporarily add `"args": ["--role", "selftest"]` inside `.vscode/launch.json` (or run `gdb` on target with `--role selftest`).
-   - Set a breakpoint inside `src/core_engine.cpp` (e.g., `ConformalTumorPredictor::update_and_predict` or `VitalInterlockEngine::evaluate_tick`).
-   - Press **`F5`** → step through with **`F10`** (Step Over) / **`F11`** (Step Into) and inspect live `wx_`, `conformal_radius_mm`, and `margin_used` variables!
-3. **To debug the full 4-process live stack:**
-   - Set `"args": []` (default) in `.vscode/launch.json`, set breakpoints in `src/hmi_server.cpp`, and press **`F5`**.
-   - *(Tip: To skip stopping at line 1 of `main()` every time, change `"stopAtEntry": true` to `"stopAtEntry": false` in `.vscode/launch.json`.)*
-
-### 6.2 Live Profiling & Kernel Tracing in QNX Momentics IDE 8.0.3
-You have **QNX Momentics IDE 8.0.3** installed on your Desktop—this gives you awesome visual QNX system profiling for debugging (and bonus screenshots for your demo!):
-1. Launch **QNX Momentics IDE 8.0.3**.
-2. Open the **QNX System Information** perspective (**Window → Perspective → Open Perspective → QNX System Information**).
-3. Add Target **`192.168.56.101`** (port `8000`).
-4. While `OncoBeam-QNX` is running, click **`192.168.56.101`** to inspect:
-   - **Process Information:** All 4 `QNX-hackathon` PIDs, thread states (`RECEIVE`, `NANOSLEEP`, `READY`), and real-time priorities (`60`, `35`, `20`, `10`).
-   - **Memory Information:** Exact virtual & physical memory footprint of `/dev/shmem/oncobeam_shm` and each isolated process.
-   - **System Profiler (Kernel Trace `.kev`):** Capture a 3-second kernel trace while toggling **CPU Stress Storm** to visually prove Priority-60 `beam-interlock` preempts Priority-8 storm threads in microseconds!
-
-### 6.3 Live CLI Debugging Commands on `vbox-qnx800-x86_64`
-```sh
-# Watch slog2 clinical audit logs streaming live in real time (-w = wait/follow)
-slog2info -w -b oncobeam_vital
-
-# Watch all 3 OncoBeam slog2 buffers (vital, sim, ml, supervisor)
-slog2info -w
-
-# Inspect every thread & priority inside all QNX-hackathon processes
-pidin -p QNX-hackathon threads
-
-# Check if TCP port 8080 is actively listening on QNX io-sock
-sockstat -l | grep 8080
-
-# Force-kill any stuck leftover processes and clean up shared memory
-slay -f QNX-hackathon
-rm -f /dev/shmem/oncobeam_shm
 ```
 
 ---
 
-## 7. Troubleshooting Handbook (Common Issues & 1-Line Fixes)
+## Step 7: Complete Debugging Playbook (CLI, VS Code GDB & Momentics IDE)
 
-| # | Symptom / Error | Cause | Exact Fix |
-| :-: | :--- | :--- | :--- |
-| **1** | Browser cannot open `http://192.168.56.101:8080` | VM IP changed, app isn't running, or Windows Firewall blocks port 8080 | Run `ifconfig` inside VirtualBox to confirm VM IP; check `sockstat -l \| grep 8080` on VM; test `Invoke-RestMethod http://192.168.56.101:8080/api/state` in PowerShell. |
-| **2** | `[hmi-http] bind(:8080) failed: Address already in use` | A previous `QNX-hackathon` instance is still running on the VM | Run `ssh root@192.168.56.101 "slay -f QNX-hackathon"` (or launch with `--port 8081`). |
-| **3** | `[beam-interlock] resmgr_attach(/dev/linac/beam) failed` | Previous instance still mounted `/dev/linac/beam` or not running as `root` | Run `ssh root@192.168.56.101 "slay -f QNX-hackathon"` and restart as `root`. |
-| **4** | `ssh` prints `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED` | Rebuilt QNX VM generated a new SSH host key | Run `ssh-keygen -R 192.168.56.101` in PowerShell, then retry `ssh`. |
-| **5** | `F5` in VS Code starts but browser never connects | `.vscode/launch.json` has `"stopAtEntry": true` so execution is paused at line 1 | Press **`F5` (Continue)** once in VS Code, or use **`Ctrl+F5`** (*Run Without Debugging*). |
-| **6** | `make` prints `Nothing to be done for 'first'` | Binaries are already up-to-date | Run **`QNX: clean`** (`make clean`) first, then **`QNX: build`** (`make`). |
-| **7** | VS Code shows red squiggles on QNX headers (`<sys/resmgr.h>`) | `ms-vscode.makefile-tools` conflict or `QNX_HOST`/`QNX_TARGET` not active in VS Code | Disable `ms-vscode.makefile-tools` and verify QNX SDP 8.0 path (`C:\Users\lenovo\qnx800`) is set in VS Code QNX Toolkit settings. |
-| **8** | `ml-predictor` stays `RECOVERING` forever | Binary wasn't given execute permission (`chmod +x`) or `/proc/self/exefile` wasn't executable | Run `chmod +x /tmp/QNX-hackathon` and launch via full path `/tmp/QNX-hackathon`. |
-| **9** | `git` says `detected dubious ownership` on `Z:\` | `Z:\` is a network share from another PC | Run Git directly on your Lenovo laptop (`cd C:\Users\lenovo\Desktop\QNX-hackathon`) where it is a local folder! |
-| **10** | Browser shows old dose/trips before recording video | Previous test session still active | Click **`Reset Clinical Session`** on the Console UI right before hitting Record! |
-| **11** | `scp` / `ssh` fails with `Corrupted MAC on input` | Windows OpenSSH cipher/MAC mismatch with VirtualBox QNX `sshd` | Add `-c aes128-ctr -o MACs=hmac-sha2-256` to `scp` and `-c aes128-ctr -m hmac-sha2-256` to `ssh` (or use VS Code `Ctrl+F5` over `qconn` + VirtualBox console directly—zero SSH!). |
-| **12** | `rm: cannot remove '.../QNX-hackathon': Device or resource busy` | Active VS Code `qnx-gdb` debug session still holding the binary file open | Press **`Shift+F5`** (Stop Debugging) in VS Code, then re-run `make`. |
-| **13** | `call : The term 'call' is not recognized` | Running `.bat` commands in PowerShell instead of Command Prompt | Switch terminal to **Command Prompt (`cmd.exe`)** before running `call C:\Users\lenovo\qnx800\qnxsdp-env.bat`, or simply use VS Code **`Ctrl+Shift+B`**! |
-
----
-
-## 8. Git Commit & GitHub Open-Source Push Guide
-
-Run on your **Lenovo laptop** in PowerShell:
-
+### 7A — Live QNX CLI Debugging Commands (In **Terminal 2 `PowerShell`** or VirtualBox Console)
 ```powershell
-cd C:\Users\lenovo\Desktop\QNX-hackathon
+# Stream slog2 safety logs live as you click fault buttons (-w = follow live)
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "slog2info -w -b oncobeam_vital"
 
-# 1. Verify clean repo status
-git status
-git log --oneline -n 5
+# Inspect all threads, states (RECEIVE / NANOSLEEP / READY), and priorities
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "pidin -p QNX-hackathon threads"
 
-# 2. If you made any new edits, commit them cleanly
-# git add -A
-# git commit -m "Add complete run/test/debug guide"
+# Verify port 8080 is actively listening on QNX io-sock
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "sockstat -l | grep 8080"
 
-# 3. Create a NEW PUBLIC repository on GitHub (e.g., https://github.com/abdullahzunorain/oncobeam-qnx)
-#    IMPORTANT: Leave "Add a README" and "Add a license" UNCHECKED (we already have README.md + LICENSE!)
-
-# 4. Link remote and push
-git remote add origin https://github.com/abdullahzunorain/oncobeam-qnx.git
-git push -u origin main
+# Cleanly kill any stuck leftover processes & shared memory
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "slay -f QNX-hackathon; rm -f /dev/shmem/oncobeam_shm"
 ```
 
-**Post-Push Verification (Required by Official Rules):**
-1. Open your GitHub repo in a private/incognito window to confirm it is **Public**.
-2. Check the **About** section on the right side of GitHub: confirm **`MIT license`** is visibly detected.
-3. Verify [codelab/index.md](https://github.com/abdullahzunorain/oncobeam-qnx/blob/main/codelab/index.md) renders cleanly—copy that URL for the Devpost **Best Codelab / Tutorial ($3,500)** field!
+### 7B — Step-Through Debugging in VS Code (`qnx-gdb`)
+1. In **Terminal 1 (`cmd.exe`)**, load the QNX SDP 8.0 environment and build with debug symbols:
+   ```bat
+   cd /d C:\Users\lenovo\Desktop\QNX-hackathon
+   call C:\Users\lenovo\qnx800\qnxsdp-env.bat
+   taskkill /F /IM ntox86_64-gdb.exe 2>nul
+   make clean
+   make DEBUG=-g OPTIMIZE_TYPE=NONE
+   ```
+2. Set a breakpoint in `src\core_engine.cpp` or `QNX-hackathon.cpp`.
+3. Press **`F5`** in VS Code (note `.vscode\launch.json` has `"stopAtEntry": true`, so GDB pauses at line 1 of `main()`).
+   - Step Over: **`F10`** | Step Into: **`F11`** | Continue: **`F5`** | Stop: **`Shift+F5`**.
+   - *(Tip: To debug the 10,000-tick AI & Interlock math inside a single process, temporarily add `"args": ["--role", "selftest"]` to `.vscode\launch.json`.)*
+4. Always press **`Shift+F5`** (and run `taskkill /F /IM ntox86_64-gdb.exe 2>nul` if needed) before rebuilding with `make clean && make`.
+
+### 7C — Visual Real-Time Profiling in QNX Momentics IDE 8.0.3
+1. Open **QNX Momentics IDE 8.0.3** from your Desktop.
+2. Go to **Window → Perspective → Open Perspective → QNX System Information**.
+3. Add target **`192.168.56.101`** (port `8000`).
+4. Click the target while `OncoBeam-QNX` is running to view live **Process Information** (4 PIDs, priorities 60/35/20/10), **Memory Information** (`/dev/shmem/oncobeam_shm`), or capture a **System Profiler `.kev` Kernel Trace** during a CPU Stress Storm.
 
 ---
 
-## 9. 3-Minute YouTube Demo Recording Script (Target: **2:45**)
+## Step 8: Troubleshooting Table (Exact 1-Line Fixes)
 
-- **Screen Layout:** Split screen — **Left 60%:** Chrome at `http://192.168.56.101:8080` | **Right 40%:** PowerShell connected to `vbox-qnx800-x86_64` (large readable font `14–16pt`).
-- **Audio/Music Rule:** Clear English narration only — **NO background copyrighted music or third-party trademarks**.
-
-| Timestamp | Visual on Screen | What to Say / Click |
-| :---: | :--- | :--- |
-| **0:00–0:25** | Console running smoothly (`BEAM ON`) | *"During robotic lung cancer radiotherapy, tumors move up to 3 cm as the patient breathes—right next to the heart. AI predicts tumor motion 120 ms ahead, but if the patient coughs or the AI crashes, standard systems risk irradiating healthy organs. Meet **OncoBeam-QNX**—a Conformal-AI beam-gating interlock running natively on **QNX OS 8.0**."* |
-| **0:25–0:55** | Right terminal: run `uname -a`, `pidin -p QNX-hackathon -F '%a %b %N %p %H'`, `cat /dev/linac/beam` | *"Here we are running live on QNX 8.0 x86_64. `pidin` shows 4 isolated microkernel processes at strict `SCHED_FIFO` priorities: Priority 60 Vital Interlock mounting our custom `/dev/linac/beam` Resource Manager, Priority 35 respiratory simulator, Priority 20 Conformal AI, and Priority 10 Console Supervisor. Typing `cat /dev/linac/beam` reads live safety JSON straight from the resource manager."* |
-| **0:55–1:30** | Left console: click **Reset**, wait 2s for `BEAM ON`, then click **`1. Trigger Patient Cough`** | *"During calm breathing, our zero-allocation Online RLS + Adaptive Conformal Inference computes a 99% Safety Bubble—tiny and green—delivering tumor dose while healthy tissue stays at **0.0000 Gy**. Now watch when the patient suddenly coughs: the Safety Bubble instantly expands RED, QNX snaps the beam OFF in microseconds, healthy tissue stays **0.0000 Gy**, while the orange bar proves an unprotected AI would have harmed healthy organs."* |
-| **1:30–2:15** | Click **`2. Inject Adversarial AI Spoof`**, **`3. Kill AI Process (kill -9)`**, and **`4. Toggle CPU Stress Storm`** | *"Next, we inject an adversarial AI spoof lying about its position AND its confidence—QNX's Vital Plausibility Clamp immediately blocks it. Now we literally send `kill -9` to murder the AI process: QNX's 25 ms Dead-Man Watchdog cuts the beam, and watch the PID table—our supervisor spawns a brand-new AI PID automatically with zero crash to the vital loop. Even under a CPU stress storm, our Priority-60 `ClockCycles` oscilloscope keeps **0 missed deadlines**."* |
-| **2:15–2:45** | Right terminal: run `slog2info -b oncobeam_vital` + show `--role selftest` (`ALL CHECKS PASSED`) | *"Every safety event is logged to QNX `slog2` with a tamper-evident hash chain, verified by our 10,000-tick on-target self-test and least-privilege `secpol` policy. Built with `QnxRecMake` for both `x86_64` and `aarch64le`, open-source MIT licensed, with a complete step-by-step QNX 8.0 Codelab in our repo. Thank you!"* |
-
-Upload to YouTube as **Public** (or check it plays in incognito without login) and double-check total duration is **under 3:00**!
+| Error / Symptom | Root Cause | Exact 1-Line Fix |
+| :--- | :--- | :--- |
+| `call : The term 'call' is not recognized` | Ran `.bat` command in PowerShell instead of `cmd.exe` | Switch terminal to **Command Prompt (`cmd.exe`)** before running `call C:\Users\lenovo\qnx800\qnxsdp-env.bat`. |
+| `'#' is not recognized as an internal or external command` | Pasted PowerShell `#` comment into `cmd.exe` | Only copy the actual command lines (no `#` prefix) into `cmd.exe`. |
+| `rm: cannot remove '.../nto/x86_64/o/QNX-hackathon': Device or resource busy` | Orphaned `ntox86_64-gdb.exe` holding binary lock | Run `taskkill /F /IM ntox86_64-gdb.exe 2>nul` then `del /F nto\x86_64\o\QNX-hackathon` then `make`. |
+| `Corrupted MAC on input` on `scp` / `ssh` | Windows OpenSSH ↔ VirtualBox QNX cipher/MAC mismatch | Add `-c aes128-ctr -o MACs=hmac-sha2-256` (`scp`) or `-c aes128-ctr -m hmac-sha2-256` (`ssh`), OR use VS Code **`Ctrl+F5`** (`qconn` port 8000, zero SSH!). |
+| `bind(:8080) failed: Address already in use` | Old instance still running on VM | Run `slay -f QNX-hackathon` on VM (or start with `/tmp/QNX-hackathon --port 8081`). |
+| `resmgr_attach(/dev/linac/beam) failed` | Previous instance still mounted `/dev/linac/beam` | Run `slay -f QNX-hackathon` on VM as `root` and restart. |
+| `ssh` prints `REMOTE HOST IDENTIFICATION HAS CHANGED` | VM rebuilt with new SSH host key | Run `ssh-keygen -R 192.168.56.101` in PowerShell. |
+| Browser cannot open `http://192.168.56.101:8080` | App paused at `main()` in GDB (`F5`) or VM IP changed | Press **`F5` (Continue)** in VS Code, or verify `ping 192.168.56.101` and `sockstat -l \| grep 8080` on VM. |
+| Stop VM cleanly from CLI | Need fresh VM reboot | Run `pushd C:\Users\lenovo\qnxprojects\targets\vbox-qnx800-x86_64 && mkqnximage-wrapper.bat --noprompt --stop && popd` in `cmd.exe`. |
 
 ---
 
-## 10. Devpost Submission Checklist (Zero Disqualification)
+## Step 9: Push to Public GitHub Repo (In **Terminal 2 `PowerShell`**)
 
-Verify every single item before **December 16, 2026 @ 12:00 AM GMT+5** *(aim to save your draft 3 hours early!)*:
+1. On GitHub, create a **new Public repository** named `oncobeam-qnx` (**do NOT check** "Add a README" or "Add a license"—we already committed `README.md` and `LICENSE`).
+2. Run in **Terminal 2 (`PowerShell`)**:
+   ```powershell
+   cd C:\Users\lenovo\Desktop\QNX-hackathon
+   git status
+   git remote add origin https://github.com/abdullahzunorain/oncobeam-qnx.git
+   git push -u origin main
+   ```
+3. Open `https://github.com/abdullahzunorain/oncobeam-qnx` in an **incognito browser** and verify:
+   - Repo is **Public**.
+   - **About** sidebar displays **`MIT license`**.
+   - Codelab opens cleanly at `https://github.com/abdullahzunorain/oncobeam-qnx/blob/main/codelab/index.md`.
 
-- [ ] **Category Selected:** `Robotics & Medical`
-- [ ] **Public GitHub URL:** Opens cleanly in an incognito browser, shows **`MIT license`** in the GitHub **About** sidebar.
-- [ ] **Public YouTube Video URL:** Under **3 minutes**, shows live execution on QNX 8.0 (`vbox-qnx800-x86_64`), no copyrighted music.
-- [ ] **Best Codelab / Tutorial Bonus Field ($3,500):** Link directly to `https://github.com/abdullahzunorain/<repo>/blob/main/codelab/index.md`.
-- [ ] **Build & Run Instructions Included:** Clearly specifies **QNX SDP 8.0**, target **`VirtualBox x86_64` (`vbox-qnx800-x86_64`) & `aarch64le`**, and toolchain **`QnxRecMake` (`q++`)**.
-- [ ] **Evidence of QNX Use Section Included:** Lists `src/beam_interlock.cpp` (`resmgr_attach("/dev/linac/beam")`, `pulse_attach`, `SIGEV_PULSE_INIT`, `io_devctl_handler`), `src/qnx_runtime.hpp` (`ClockCycles`, `SYSPAGE_ENTRY`, `slog2_register`, `sched_setscheduler`), `qnx/oncobeam.secpol`, and `common.mk`.
-- [ ] **Automated Verification Passed:** Both `python tests\verify_oncobeam.py` (38/38) and `/tmp/QNX-hackathon --role selftest` (8/8) pass cleanly.
+---
+
+## Step 10: 3-Minute YouTube Demo Script & Devpost Submission
+
+- **Screen Layout:** Left 60% = Chrome at `http://192.168.56.101:8080` | Right 40% = Terminal showing QNX 8.0 commands (`14–16pt` font). **No copyrighted music!**
+- **Timestamps (Target **2:45** — strictly `< 3:00`):**
+  - **0:00–0:25:** State the clinical lung radiotherapy problem (breathing tumor near heart + unsafe standard AI) & introduce `OncoBeam-QNX` on QNX OS 8.0.
+  - **0:25–0:55:** Run `uname -a`, `pidin -p QNX-hackathon -F '%a %b %N %p %H'`, and `cat /dev/linac/beam` in Terminal to prove 4 isolated QNX 8.0 processes & custom Resource Manager.
+  - **0:55–1:30:** Click **`Reset Clinical Session`** → wait 2s for green `BEAM ON` (`Healthy: 0.0000 Gy`) → click **`1. Trigger Patient Cough`** → Conformal Bubble flashes RED → microsecond beam cutoff → **`0.0000 Gy` healthy harm** vs. orange Naive AI harm prevented!
+  - **1:30–2:15:** Click **`2. Inject Adversarial AI Spoof`** → **`3. Kill AI Process (kill -9)`** (show `ml-predictor` PID change + `ML RESTARTS: 1`) → **`4. Toggle CPU Stress Storm`** (0 vital deadline misses!).
+  - **2:15–2:45:** Show `slog2info -b oncobeam_vital` + `--role selftest` (`ALL CHECKS PASSED`), mention `qnx/oncobeam.secpol`, dual `x86_64`/`aarch64le` `QnxRecMake` build, MIT GitHub repo & Codelab.
+
+### Devpost Submission Fields (Before **Dec 16, 2026 @ 12:00 AM GMT+5**)
+- **Category:** `Robotics & Medical`
+- **Public Repo URL:** `https://github.com/abdullahzunorain/oncobeam-qnx`
+- **Public YouTube Demo URL:** `< 3 min` public video showing live execution on `vbox-qnx800-x86_64`
+- **Best Codelab / Tutorial Bonus URL ($3,500):** `https://github.com/abdullahzunorain/oncobeam-qnx/blob/main/codelab/index.md`
+- **Description:** Copy from [README.md](../README.md) (including *Evidence of QNX 8.0 Use* and *Build & Run Instructions* specifying QNX SDP 8.0, `VirtualBox x86_64`, and `QnxRecMake`/`q++`).
