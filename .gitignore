@@ -14,6 +14,9 @@ nto/x86_64/o/oncobeam-qnx
 nto/aarch64/o-le/oncobeam-qnx
 qnx/*.bin
 
+# Local workspace archive (demo video, raw screenshots, planning notes, QNX training PDFs)
+local/
+
 # Third-party QNX classroom training materials & local planning notes (keep out of public repo)
 qnx-guides/
 QNX_Hackathon_Gap_Analysis_and_5_MVP_Proposals.md
