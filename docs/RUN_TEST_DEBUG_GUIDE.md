@@ -362,7 +362,7 @@ ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "slay -f QNX-hackathon; r
 4. Open `https://github.com/abdullahzunorain/oncobeam-qnx` in an **incognito window** and check:
    - The repo is **Public**.
    - The right-hand **About** panel shows **MIT license**.
-   - The README renders with the *60-Second Summary for Judges* at the top.
+   - The README renders cleanly (including the Architecture diagram and QNX OS 8.0 Implementation table).
    - The codelab opens at `https://github.com/abdullahzunorain/oncobeam-qnx/blob/main/codelab/index.md`.
    - Optional: click the ⚙️ next to **About** and add a description plus topics such as `qnx`, `rtos`, `real-time`, `radiotherapy`, `medical-devices`, `conformal-prediction`.
 
@@ -390,4 +390,4 @@ Upload to **YouTube** with visibility **Public** (not Unlisted/Private), e.g. ti
 - **Public repo URL:** `https://github.com/abdullahzunorain/oncobeam-qnx`
 - **Public YouTube demo URL:** your video (under 3 minutes, running on `vbox-qnx800-x86_64`)
 - **Best Codelab / Tutorial bonus URL:** `https://github.com/abdullahzunorain/oncobeam-qnx/blob/main/codelab/index.md`
-- **Description:** copy from [README.md](../README.md) — the *60-Second Summary for Judges*, *Evidence of QNX 8.0 Use*, and *Build & Run Instructions* (QNX SDP 8.0, VirtualBox x86_64 target, `QnxRecMake` / `q++` toolchain).
+- **Description:** copy from [README.md](../README.md) — *Why I Built OncoBeam-QNX*, *QNX OS 8.0 Implementation*, and *Build & Run (QNX SDP 8.0)* (`vbox-qnx800-x86_64`, `QnxRecMake` / `q++`).

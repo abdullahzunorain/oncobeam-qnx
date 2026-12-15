@@ -26,8 +26,8 @@ Because mechanical beam shutters take ~120 milliseconds to reposition, robotic r
    - **Room 3 — Conformal AI (`Priority 20`, Untrusted Sandbox):** Predicts tumor position and Safety Bubble. If it crashes or gets hacked, Room 1 immediately cuts the beam.
    - **Room 4 — Hospital Screen & Auto-Restarter (`Priority 10`, Lowest):** Renders the doctor's browser console and automatically restarts Room 3 if it ever crashes.
 
-## A.3 What Every Demo Button Proves (Great for Presentation / Video!)
-| Console Button | What Happens in Plain English | What It Proves to Judges |
+## A.3 What Every Live Fault Scenario Demonstrates
+| Console Button | What Happens in Plain English | What It Demonstrates |
 | :--- | :--- | :--- |
 | **Make the patient cough** (key 1) | Patient suddenly coughs; tumor jumps 18 mm | Conformal Safety Bubble expands RED on the very first sensor tick; QNX cuts radiation in microseconds -> **0.0000 Gy healthy organ harm**, while the scoreboard shows the dose an unprotected AI would have delivered. |
 | **Hack the AI** (key 2) | Rogue AI lies about tumor location AND sends a fake tiny `0.25 mm` confidence bubble | QNX Vital Kill-Switch never blindly trusts AI—its plausibility clamp (bounds, fake-bubble and teleport-jump checks) rejects the impossible answer and locks the beam OFF. |

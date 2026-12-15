@@ -543,7 +543,7 @@ inline constexpr const char* kHospitalConsoleHtml = R"ONCOUI(<!DOCTYPE html>
     <section id="engPanel" class="card eng" hidden>
       <div class="card-head">
         <h3>Engineering details</h3>
-        <span class="hint">Internals for engineers and judges</span>
+        <span class="hint">Real-time QNX process table, jitter oscilloscope, and SHA-256 audit log</span>
       </div>
       <div class="eng-grid">
         <div>
