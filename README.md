@@ -240,6 +240,14 @@ Open **`http://<qnx-target-ip>:8080`** (default VirtualBox target: `http://192.1
 
 ---
 
+## Team Members
+
+- Abdullah Zunorain
+- Abdul Basit
+- Muhammad Awais
+
+---
+
 ## License
 
 Released under the **MIT License** — see [LICENSE](LICENSE). All three embedded clinical imaging plates (`/clinical.jpg`, `/xray.jpg`, `/anatomy.jpg`) are original copyright-free assets created specifically for OncoBeam-QNX.
