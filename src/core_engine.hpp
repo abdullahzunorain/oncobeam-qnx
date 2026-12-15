@@ -8,14 +8,18 @@
 namespace oncobeam {
 
 // ============================================================================
-// Tamper-Evident FNV-1a 64-bit Clinical Audit Chain Helper
+// Cryptographic FIPS 180-4 SHA-256 Clinical Audit Chain Helper (Zero-Alloc)
 // ============================================================================
-uint64_t compute_audit_hash(uint64_t prev_hash,
-                            uint64_t seq,
-                            uint64_t timestamp_ns,
-                            uint32_t severity,
-                            uint32_t event_code,
-                            const char* message);
+void sha256_bytes(const void* data, size_t len, uint8_t out_digest[kSha256Bytes]);
+void sha256_to_hex(const uint8_t digest[kSha256Bytes], char out_hex[65]);
+
+void compute_audit_sha256(const uint8_t prev_hash[kSha256Bytes],
+                          uint64_t seq,
+                          uint64_t timestamp_ns,
+                          uint32_t severity,
+                          uint32_t event_code,
+                          const char* message,
+                          uint8_t out_hash[kSha256Bytes]);
 
 void append_audit_event(OncoBeamSharedState* shm,
                         uint64_t timestamp_ns,
@@ -58,7 +62,7 @@ private:
 };
 
 // ============================================================================
-// Zero-Allocation Online RLS 120 ms Predictor + Adaptive Conformal Inference
+// Zero-Allocation Online NLMS 120 ms Predictor + Adaptive Conformal Inference
 // ============================================================================
 class ConformalTumorPredictor {
 public:
@@ -98,6 +102,7 @@ private:
 
     // Causal kinematic differentiation state
     bool     has_prev_;
+    double   prev_sim_time_sec_;
     double   prev_x_, prev_y_;
     double   prev_vx_, prev_vy_;
     double   filt_vx_, filt_vy_;

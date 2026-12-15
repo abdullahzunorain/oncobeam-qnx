@@ -47,6 +47,7 @@ constexpr int         kPrioCpuStorm        = 8;            // Lowest: Chaos load
 constexpr uint32_t    kSensorHistorySize   = 64;
 constexpr uint32_t    kJitterRingSize      = 128;
 constexpr uint32_t    kAuditRingSize       = 32;
+constexpr uint32_t    kSha256Bytes         = 32;  // FIPS 180-4 SHA-256 digest size
 
 // ============================================================================
 // Enumerations
@@ -128,6 +129,7 @@ struct MlPredictionMsg {
     uint64_t seq;
     int32_t  ml_pid;
     uint32_t spoof_flag;
+    uint32_t sandbox_locked;       // 1 if procmgr_ability() & PROT_READ SHM active
     uint64_t sensor_ts_ns;
     uint64_t publish_ts_ns;
     double   pred_x_mm;
@@ -164,8 +166,8 @@ struct BeamStatusReply {
 struct AuditEvent {
     uint64_t seq;
     uint64_t timestamp_ns;
-    uint64_t prev_hash;
-    uint64_t hash;
+    uint8_t  prev_hash[kSha256Bytes];
+    uint8_t  hash[kSha256Bytes];
     uint32_t severity;          // 0=INFO, 1=WARN, 2=CRITICAL
     uint32_t event_code;
     char     message[96];
@@ -185,13 +187,15 @@ struct OncoBeamSharedState {
     std::atomic<int32_t>  sim_pid;
     std::atomic<int32_t>  ml_pid;
     std::atomic<uint32_t> ml_restart_count;
+    std::atomic<uint32_t> ml_sandbox_locked;    // Non-Vital AI: PROT_READ SHM + procmgr_ability locked
+    std::atomic<uint32_t> vital_mlock_active;   // Vital Interlock: mlockall(MCL_CURRENT|MCL_FUTURE)
     double                last_ml_recovery_ms;
 
-    // Control & Fault Injection Flags (Written by HMI/Supervisor, Read by Roles)
+    // Control & Fault Injection Flags (Written by HMI/Supervisor, Read-Only in ML)
     std::atomic<uint32_t> shutdown_requested;
     std::atomic<uint32_t> requested_scenario;
     std::atomic<uint32_t> scenario_trigger_seq;
-    std::atomic<uint32_t> ai_spoof_countdown;
+    std::atomic<uint32_t> spoof_trigger_seq;    // Monotonic trigger read via PROT_READ by ml-predictor
     std::atomic<uint32_t> manual_hold;
     std::atomic<uint32_t> reset_seq;
     std::atomic<uint32_t> kill_ml_seq;
@@ -248,9 +252,9 @@ struct OncoBeamSharedState {
     uint32_t              jitter_write_idx;
     float                 jitter_ring_us[kJitterRingSize];
 
-    // Tamper-Evident Chained Clinical Audit Trail (Mirrors slog2 entries)
+    // Cryptographic SHA-256 Chained Clinical Audit Trail (Mirrors slog2 entries)
     uint64_t              audit_seq;
-    uint64_t              audit_chain_hash;
+    uint8_t               audit_chain_hash[kSha256Bytes];
     uint32_t              audit_write_idx;
     AuditEvent            audit_ring[kAuditRingSize];
 };

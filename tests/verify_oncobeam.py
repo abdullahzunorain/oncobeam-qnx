@@ -4,7 +4,7 @@ OncoBeam-QNX Host-Side Verification Suite
 Validates:
   1. Static C++17 & QNX SDP 8.0 API/Makefile integrity across all project files
   2. Embedded Hospital Console HTML/JS syntax via Node.js (`node --check`)
-  3. Exact mathematical twin simulation (10,000 ticks) of the Online RLS +
+  3. Exact mathematical twin simulation (10,000 ticks) of the Online NLMS +
      Adaptive Conformal Inference (ACI) + IEC 62304 Vital Interlock equations
      and FNV-1a 64-bit tamper-evident audit chain.
 """
@@ -37,32 +37,52 @@ def read_text(rel_path: str) -> str:
 
 
 def check_balanced_braces(src: str, filename: str) -> bool:
-    # Strip raw strings, normal strings, char literals, and C/C++ comments
-    cleaned = re.sub(r'R"([A-Za-z0-9_]*)\(.*?\)\1"', '""', src, flags=re.S)
-    cleaned = re.sub(r'//[^\n]*', '', cleaned)
-    cleaned = re.sub(r'/\*.*?\*/', '', cleaned, flags=re.S)
-    cleaned = re.sub(r'"(?:\\.|[^"\\])*"', '""', cleaned)
-    cleaned = re.sub(r"'(?:\\.|[^'\\])*'", "''", cleaned)
-    depth_brace = 0
-    depth_paren = 0
-    for ch in cleaned:
-        if ch == '{':
-            depth_brace += 1
-        elif ch == '}':
-            depth_brace -= 1
-            if depth_brace < 0:
+    # Single-pass C/C++ lexer: skips comments, raw strings, string and char
+    # literals in source order (so "http://" inside a string is not a comment).
+    pairs = {"(": ")", "{": "}", "[": "]"}
+    stack = []
+    i, n = 0, len(src)
+    while i < n:
+        c = src[i]
+        if src.startswith("//", i):
+            j = src.find("\n", i)
+            i = n if j == -1 else j
+            continue
+        if src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            if j == -1:
                 return False
-        elif ch == '(':
-            depth_paren += 1
-        elif ch == ')':
-            depth_paren -= 1
-            if depth_paren < 0:
+            i = j + 2
+            continue
+        if src.startswith('R"', i) and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
+            k = src.find("(", i)
+            if k == -1:
                 return False
-    return depth_brace == 0 and depth_paren == 0
+            delim = src[i + 2:k]
+            end = src.find(")" + delim + '"', k)
+            if end == -1:
+                return False
+            i = end + len(delim) + 2
+            continue
+        if c in ('"', "'"):
+            i += 1
+            while i < n and src[i] != c:
+                if src[i] == "\\":
+                    i += 1
+                i += 1
+            i += 1
+            continue
+        if c in pairs:
+            stack.append(c)
+        elif c in (")", "}", "]"):
+            if not stack or pairs[stack.pop()] != c:
+                return False
+        i += 1
+    return not stack
 
 
 def run_static_qnx_checks() -> None:
-    print("\n[1/3] Static QNX SDP 8.0 Code & Build Configuration Verification")
+    print("\n[1/4] Static QNX SDP 8.0 Code & Build Configuration Verification")
     cpp_files = [
         "QNX-hackathon.cpp",
         "src/oncobeam_ipc.hpp",
@@ -72,6 +92,7 @@ def run_static_qnx_checks() -> None:
         "src/beam_interlock.cpp",
         "src/patient_sim.cpp",
         "src/ml_predictor.cpp",
+        "src/hmi_anatomy_asset.hpp",
         "src/hmi_ui.hpp",
         "src/hmi_server.cpp",
     ]
@@ -99,12 +120,34 @@ def run_static_qnx_checks() -> None:
     rt_hpp = read_text("src/qnx_runtime.hpp")
     check("ClockCycles()" in rt_hpp and "SYSPAGE_ENTRY(qtime)->cycles_per_sec" in rt_hpp, "qnx_runtime.hpp uses QNX ClockCycles() + SYSPAGE_ENTRY")
 
+    hmi_cpp = read_text("src/hmi_server.cpp")
+    check("405 Method Not Allowed" in hmi_cpp and 'method != "POST"' in hmi_cpp, "hmi_server.cpp refuses non-POST fault injection (405)")
+    check("400 Bad Request" in hmi_cpp, "hmi_server.cpp rejects unknown fault types (400)")
+    check("poll(&pfd, 1, 150)" in hmi_cpp and "poll(&lp, 1, 200)" in hmi_cpp, "hmi_server.cpp uses poll() so idle sockets never stall telemetry")
+    check("ml_respawn_due_ns" in hmi_cpp and "nanosleep(&demo_pause" not in hmi_cpp, "Supervisor schedules AI respawn without blocking supervision")
+    check("snapshot_state(shm)" in hmi_cpp, "HMI serves consistent seqlock-style telemetry snapshots")
+    check('\\"audit_seq\\"' in hmi_cpp and '\\"code\\"' in hmi_cpp and '\\"prescribed_dose_gy\\"' in hmi_cpp, "State JSON exposes audit_seq, event codes and clinical constants")
+    check('"/anatomy.jpg"' in hmi_cpp and '"/xray.jpg"' in hmi_cpp and '"/clinical.jpg"' in hmi_cpp and '"image/jpeg"' in hmi_cpp and 'kThoraxAnatomyJpg' in hmi_cpp and 'kThoraxXrayJpg' in hmi_cpp and 'kThoraxClinicalJpg' in hmi_cpp, "hmi_server.cpp serves all 3 embedded offline imaging routes (/clinical.jpg, /xray.jpg, /anatomy.jpg)")
+    check('\\"breath_phase\\"' in hmi_cpp and '\\"sim_time_s\\"' in hmi_cpp and '\\"cough_active\\"' in hmi_cpp, "State JSON exposes breath_phase, sim_time_s, cough_active for live heart/lung animation")
+
+    asset_hpp = read_text("src/hmi_anatomy_asset.hpp")
+    check("0xff,0xd8" in asset_hpp and "0xff,0xd9" in asset_hpp and "kThoraxAnatomyJpgLen" in asset_hpp and "kThoraxXrayJpgLen" in asset_hpp and "kThoraxClinicalJpgLen" in asset_hpp, "hmi_anatomy_asset.hpp contains all 3 embedded JPEG plates")
+
+    core_cpp = read_text("src/core_engine.cpp")
+    check("prev_sim_time_sec_" in core_cpp and "surprise_thresh" in core_cpp, "core_engine.cpp uses elapsed sim_time_sec dt (immune to VirtualBox tick-skip jitter)")
+    check("0x428a2f98U" in core_cpp and "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" in core_cpp, "core_engine.cpp implements FIPS 180-4 SHA-256 audit chain with NIST KAT")
+
+    ml_cpp = read_text("src/ml_predictor.cpp")
+    check("map_shared_state(false, true)" in ml_cpp, "ml_predictor.cpp maps /oncobeam_shm strictly read-only (PROT_READ MMU isolation)")
+    check("procmgr_ability(" in ml_cpp and "PROCMGR_AID_PATHSPACE" in ml_cpp and "PROCMGR_AOP_LOCK" in ml_cpp, "ml_predictor.cpp drops and locks kernel abilities via QNX procmgr_ability()")
+    check("mlockall(MCL_CURRENT | MCL_FUTURE)" in beam_cpp, "beam_interlock.cpp pins Vital Safety Core RAM via mlockall()")
+
     secpol = read_text("qnx/oncobeam.secpol")
     check("allow_attach oncobeam_vital_t /dev/linac/beam" in secpol, "qnx/oncobeam.secpol binds /dev/linac/beam exclusively to Vital type")
 
 
 def run_hmi_js_syntax_check() -> None:
-    print("\n[2/3] Embedded Hospital Console HTML & JavaScript Verification")
+    print("\n[2/4] Embedded Hospital Console HTML & JavaScript Verification")
     ui_hpp = read_text("src/hmi_ui.hpp")
     check('<link rel="icon"' in ui_hpp, "src/hmi_ui.hpp embeds inline favicon (zero /favicon.ico 404)")
     m = re.search(r"<script>(.*?)</script>", ui_hpp, flags=re.S)
@@ -125,8 +168,16 @@ def run_hmi_js_syntax_check() -> None:
     finally:
         os.unlink(tmp_js)
 
-    for endpoint in ["/api/state", "/api/fault?type="]:
+    for endpoint in ["/api/state", "/api/fault?type=", "/anatomy.jpg", "/xray.jpg", "/clinical.jpg"]:
         check(endpoint in js_code, f"Console JS calls backend endpoint {endpoint}")
+    check("drawClinicalLinacView" in js_code and "drawPetTumorMass" in js_code and "tabClinical" in js_code and "tabXray" in js_code and "tabAnatomy" in js_code, "Console supports all 3 imaging tabs (Tumor Scan Robotic MLC, X-Ray PET-CT, Anatomy)")
+    check("Right Lung" in js_code and "Left Lung" in js_code and "Diaphragm" in js_code and "Heart" in js_code, "Console canvas renders accurate front-view thoracic labels (Right/Left Lung, Spine, Diaphragm, Heart)")
+    check("method: 'POST'" in js_code, "Console sends fault commands with POST")
+    check("innerHTML" not in js_code, "Console never uses innerHTML (text-only DOM rendering)")
+    check("offlineBanner" in js_code and "AbortController" in js_code, "Console shows connection-lost banner with request timeout")
+    check("devicePixelRatio" in js_code, "Canvases render sharply on high-DPI screens")
+    check("prefers-reduced-motion" in ui_hpp and 'id="welcome"' in ui_hpp, "Console has reduced-motion support and first-visit guide")
+    check(")ONCOUI\"" in ui_hpp and ui_hpp.count(")ONCOUI") == 1, "Raw-string delimiter appears exactly once (safe C++ literal)")
 
 
 def clamp(v: float, lo: float, hi: float) -> float:
@@ -134,7 +185,7 @@ def clamp(v: float, lo: float, hi: float) -> float:
 
 
 def run_math_twin_simulation() -> None:
-    print("\n[3/3] 10,000-Tick Mathematical Twin Verification (RLS + ACI + Vital Interlock)")
+    print("\n[3/4] 10,000-Tick Mathematical Twin Verification (NLMS + ACI + Vital Interlock)")
     kMlcLagSlots = 24
     kPtvMarginMm = 3.4
     kTumorRadiusMm = 8.5
@@ -162,6 +213,7 @@ def run_math_twin_simulation() -> None:
     wx = list(kPriorX)
     wy = list(kPriorY)
     has_prev = False
+    prev_sim_t = 0.0
     px0 = py0 = pvx = pvy = fvx = fvy = fax = fay = 0.0
     surprise_ema = 0.0
     pending = [None] * kMlcLagSlots
@@ -338,12 +390,13 @@ def run_math_twin_simulation() -> None:
             st = 1
             rearm_stable = 0
         elif prev_st != 0:
+            hold_st = 6 if prev_st in (4, 5) else prev_st
             if m_used <= 3.05 and q_mm <= 3.05:
                 rearm_stable += 1
-                st = 0 if rearm_stable >= 15 else (6 if prev_st == 6 else 1)
+                st = 0 if rearm_stable >= 15 else hold_st
             else:
                 rearm_stable = 0
-                st = 6 if prev_st == 6 else 1
+                st = hold_st
         else:
             st = 0
         prev_st = st
@@ -398,6 +451,7 @@ def run_long_soak_stability_test() -> None:
     mlc_x, mlc_y = 4.0, -2.6
     cmd_x, cmd_y = 4.0, -2.6
     has_prev = False
+    prev_sim_t = 0.0
     px0 = py0 = pvx = pvy = fvx = fvy = fax = fay = 0.0
     surprise_ema = 0.0
     pending = [None] * kMlcLagSlots
@@ -405,6 +459,7 @@ def run_long_soak_stability_test() -> None:
     residuals = []
     alpha_t = 0.02
     false_plaus = 0
+    vm_false_trips = 0
     healthy_dose = 0.0
     has_valid = False
     lv_x = lv_y = 0.0
@@ -457,67 +512,80 @@ def run_long_soak_stability_test() -> None:
             else:
                 mlc_x, mlc_y = dcx, dcy
 
-            if not has_prev:
-                has_prev = True
-                px0, py0 = tx, ty
-                inst_s = 0.0
-            else:
-                ex0 = px0 + fvx * 0.005 + 0.5 * fax * 0.005 * 0.005
-                ey0 = py0 + fvy * 0.005 + 0.5 * fay * 0.005 * 0.005
-                inst_s = math.hypot(tx - ex0, ty - ey0)
-                rvx, rvy = (tx - px0) / 0.005, (ty - py0) / 0.005
-                fvx, fvy = 0.45 * rvx + 0.55 * fvx, 0.45 * rvy + 0.55 * fvy
-                rax, ray = (fvx - pvx) / 0.005, (fvy - pvy) / 0.005
-                fax, fay = 0.30 * rax + 0.70 * fax, 0.30 * ray + 0.70 * fay
-                px0, py0, pvx, pvy = tx, ty, fvx, fvy
+            # Also simulate periodic VirtualBox host timer hiccups (skip 2 sensor ticks every 350 ticks)
+            # during calm breathing to verify ZERO false movement trips!
+            vm_jitter_skip = (not cough_active) and (tick > 2000) and (tick < 14000) and ((tick % 350) in (0, 2))
+            if not vm_jitter_skip:
+                if not has_prev:
+                    has_prev = True
+                    prev_sim_t = sim_t
+                    px0, py0 = tx, ty
+                    inst_s = 0.0
+                    eff_dt = 0.005
+                else:
+                    raw_dt = sim_t - prev_sim_t
+                    eff_dt = raw_dt if (0.001 <= raw_dt <= 0.05) else 0.005
+                    prev_sim_t = sim_t
+                    ex0 = px0 + fvx * eff_dt + 0.5 * fax * eff_dt * eff_dt
+                    ey0 = py0 + fvy * eff_dt + 0.5 * fay * eff_dt * eff_dt
+                    inst_s = math.hypot(tx - ex0, ty - ey0)
+                    rvx, rvy = (tx - px0) / eff_dt, (ty - py0) / eff_dt
+                    fvx, fvy = 0.45 * rvx + 0.55 * fvx, 0.45 * rvy + 0.55 * fvy
+                    rax, ray = (fvx - pvx) / eff_dt, (fvy - pvy) / eff_dt
+                    fax, fay = 0.30 * rax + 0.70 * fax, 0.30 * ray + 0.70 * fay
+                    px0, py0, pvx, pvy = tx, ty, fvx, fvy
 
-            ss = (inst_s - 0.22) * 14.5 if inst_s > 0.22 else 0.0
-            surprise_ema = ss if ss > surprise_ema else surprise_ema * 0.965
+                dt_ratio = eff_dt / 0.005
+                s_thresh = 0.22 * max(1.0, dt_ratio * dt_ratio)
+                ss = (inst_s - s_thresh) * (14.5 / max(1.0, dt_ratio)) if inst_s > s_thresh else 0.0
+                surprise_ema = ss if ss > surprise_ema else surprise_ema * 0.965
 
-            mat = pending[pidx]
-            if mat is not None:
-                fu, mpx, mpy = mat
-                res = math.hypot(mpx - tx, mpy - ty)
-                pq = quantile(residuals, alpha_t)
-                alpha_t = clamp(alpha_t + 0.045 * (0.02 - (1.0 if res > pq else 0.0)), 0.001, 0.20)
-                residuals.append(res)
-                if len(residuals) > kCalWindow:
-                    residuals.pop(0)
-                z = [fu[i] / kScale[i] for i in range(kDim)]
-                raw_ex = tx - sum(wx[i] * fu[i] for i in range(kDim))
-                raw_ey = ty - sum(wy[i] * fu[i] for i in range(kDim))
-                if math.hypot(raw_ex, raw_ey) <= 6.0:
-                    denom = 1.0 + sum(v * v for v in z)
-                    ex, ey = clamp(raw_ex, -3.0, 3.0), clamp(raw_ey, -3.0, 3.0)
-                    for i in range(kDim):
-                        step = (0.06 * (z[i] / denom)) / kScale[i]
-                        wx[i] = clamp(wx[i] + step * ex - 0.0008 * (wx[i] - kPriorX[i]),
-                                      kPriorX[i] - kMaxDelta[i], kPriorX[i] + kMaxDelta[i])
-                        wy[i] = clamp(wy[i] + step * ey - 0.0008 * (wy[i] - kPriorY[i]),
-                                      kPriorY[i] - kMaxDelta[i], kPriorY[i] + kMaxDelta[i])
+                mat = pending[pidx]
+                if mat is not None:
+                    fu, mpx, mpy = mat
+                    res = math.hypot(mpx - tx, mpy - ty)
+                    pq = quantile(residuals, alpha_t)
+                    alpha_t = clamp(alpha_t + 0.045 * (0.02 - (1.0 if res > pq else 0.0)), 0.001, 0.20)
+                    residuals.append(res)
+                    if len(residuals) > kCalWindow:
+                        residuals.pop(0)
+                    z = [fu[i] / kScale[i] for i in range(kDim)]
+                    raw_ex = tx - sum(wx[i] * fu[i] for i in range(kDim))
+                    raw_ey = ty - sum(wy[i] * fu[i] for i in range(kDim))
+                    if math.hypot(raw_ex, raw_ey) <= 6.0:
+                        denom = 1.0 + sum(v * v for v in z)
+                        ex, ey = clamp(raw_ex, -3.0, 3.0), clamp(raw_ey, -3.0, 3.0)
+                        for i in range(kDim):
+                            step = (0.06 * (z[i] / denom)) / kScale[i]
+                            wx[i] = clamp(wx[i] + step * ex - 0.0008 * (wx[i] - kPriorX[i]),
+                                          kPriorX[i] - kMaxDelta[i], kPriorX[i] + kMaxDelta[i])
+                            wy[i] = clamp(wy[i] + step * ey - 0.0008 * (wy[i] - kPriorY[i]),
+                                          kPriorY[i] - kMaxDelta[i], kPriorY[i] + kMaxDelta[i])
 
-            u = [1.0, tx, ty, clamp(fvx, -80, 80), clamp(fvy, -80, 80), clamp(fax, -250, 250), clamp(fay, -250, 250)]
-            cpx = sum(wx[i] * u[i] for i in range(kDim))
-            cpy = sum(wy[i] * u[i] for i in range(kDim))
-            pnorm = math.hypot(cpx, cpy)
-            if pnorm > 42.0:
-                cpx *= 42.0 / pnorm
-                cpy *= 42.0 / pnorm
-            pending[pidx] = (u, cpx, cpy)
-            pidx = (pidx + 1) % kMlcLagSlots
-            cq = clamp(max(max(quantile(residuals, alpha_t), 0.75), 0.75 + surprise_ema), 0.65, 22.0)
+                u = [1.0, tx, ty, clamp(fvx, -80, 80), clamp(fvy, -80, 80), clamp(fax, -250, 250), clamp(fay, -250, 250)]
+                cpx = sum(wx[i] * u[i] for i in range(kDim))
+                cpy = sum(wy[i] * u[i] for i in range(kDim))
+                pnorm = math.hypot(cpx, cpy)
+                if pnorm > 42.0:
+                    cpx *= 42.0 / pnorm
+                    cpy *= 42.0 / pnorm
+                pending[pidx] = (u, cpx, cpy)
+                pidx = (pidx + 1) % kMlcLagSlots
+                cq = clamp(max(max(quantile(residuals, alpha_t), 0.75), 0.75 + surprise_ema), 0.65, 22.0)
 
-            dts = (tick - lv_tick) * 0.002
-            if math.hypot(cpx, cpy) > 45.0 or cq < 0.35 or (has_valid and 0.0005 < dts < 0.025 and math.hypot(cpx - lv_x, cpy - lv_y) > 24.0):
-                false_plaus += 1
-            else:
-                pred_x, pred_y, q_mm = cpx, cpy, cq
-                cmd_x, cmd_y = cpx, cpy
-                has_valid, lv_x, lv_y, lv_tick = True, cpx, cpy, tick
+                dts = (tick - lv_tick) * 0.002
+                if math.hypot(cpx, cpy) > 45.0 or cq < 0.35 or (has_valid and 0.0005 < dts < 0.025 and math.hypot(cpx - lv_x, cpy - lv_y) > 24.0):
+                    false_plaus += 1
+                else:
+                    pred_x, pred_y, q_mm = cpx, cpy, cq
+                    cmd_x, cmd_y = cpx, cpy
+                    has_valid, lv_x, lv_y, lv_tick = True, cpx, cpy, tick
 
         tr_err = math.hypot(tx - mlc_x, ty - mlc_y)
         p2m = math.hypot(pred_x - mlc_x, pred_y - mlc_y)
         m_used = max(tr_err + 0.55 * q_mm, min(p2m, tr_err) + q_mm)
+        if 2000 < tick < 14000 and (m_used > 3.4 or q_mm > 3.4):
+            vm_false_trips += 1
         if tick > 150 and m_used <= 3.4 and q_mm <= 3.4 and tr_err > 3.4:
             healthy_dose += 0.045 * 0.002 * clamp((tr_err - 3.4) / 8.5, 0.0, 1.0)
 
@@ -525,6 +593,7 @@ def run_long_soak_stability_test() -> None:
     weights_finite = all(math.isfinite(w) for w in wx + wy)
     check(weights_finite, "All adaptive NLMS weights remain finite after 60,000 ticks (2 min)")
     check(false_plaus == 0, f"Zero false-positive Plausibility Clamps across cough/drift/rapid ({false_plaus})")
+    check(vm_false_trips == 0, f"Zero false movement trips under simulated VirtualBox tick-skip jitter ({vm_false_trips})")
     check(healthy_dose < 0.0005, f"2-minute soak Healthy Tissue Dose = {healthy_dose:.4f} Gy")
     check(final_err < 1.2 and q_mm < 2.5, f"End-of-soak tracking stays tight (err={final_err:.2f} mm, q={q_mm:.2f} mm)")
 

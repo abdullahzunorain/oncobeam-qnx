@@ -29,12 +29,13 @@ Because mechanical beam shutters take ~120 milliseconds to reposition, robotic r
 ## A.3 What Every Demo Button Proves (Great for Presentation / Video!)
 | Console Button | What Happens in Plain English | What It Proves to Judges |
 | :--- | :--- | :--- |
-| **1. Trigger Patient Cough** | Patient suddenly coughs; tumor jumps 18 mm | Conformal Safety Bubble expands RED on the very first sensor tick; QNX cuts radiation in microseconds -> **0.0000 Gy healthy organ harm** (while the orange bar proves an unprotected AI would have harmed healthy tissue!). |
-| **2. Inject Adversarial AI Spoof** | Rogue AI lies about tumor location AND sends a fake tiny `0.25 mm` confidence bubble | QNX Vital Kill-Switch never blindly trusts AI—its built-in physical speed/bounds clamp immediately rejects the impossible jump and locks the beam OFF. |
-| **3. Kill AI Process (`kill -9`)** | We literally murder the AI program inside QNX | QNX's 25 ms Dead-Man Watchdog cuts the beam automatically, the Supervisor detects the death and starts a brand-new AI process (watch the PID change live!), and the Vital loop never crashes. |
-| **4. Toggle CPU Stress Storm** | Launches heavy background CPU math threads | Proves QNX's `SCHED_FIFO` Priority-60 scheduling: the Vital 500 Hz oscilloscope jitter stays steady with **0 missed deadlines** despite high CPU load. |
-| **5. Baseline Drift Shift** | Patient's diaphragm shifts 6.8 mm | Online RLS predictor + Conformal calibrator automatically re-learns the new breathing baseline and safely resumes therapy. |
-| **6. Rapid Shallow Breathing** | Patient breathes 2x faster (28.8 bpm) | Shows dynamic online adaptation under changing physiology. |
+| **Make the patient cough** (key 1) | Patient suddenly coughs; tumor jumps 18 mm | Conformal Safety Bubble expands RED on the very first sensor tick; QNX cuts radiation in microseconds -> **0.0000 Gy healthy organ harm**, while the scoreboard shows the dose an unprotected AI would have delivered. |
+| **Hack the AI** (key 2) | Rogue AI lies about tumor location AND sends a fake tiny `0.25 mm` confidence bubble | QNX Vital Kill-Switch never blindly trusts AI—its plausibility clamp (bounds, fake-bubble and teleport-jump checks) rejects the impossible answer and locks the beam OFF. |
+| **Crash the AI** (key 3, real `kill -9`) | We literally kill the AI program inside QNX | QNX's 25 ms Dead-Man Watchdog cuts the beam automatically, the Supervisor starts a brand-new AI process (the PID changes live and *AI restarts* goes up), and the Vital loop never stops. |
+| **Overload the computer** (key 4) | Launches heavy background CPU threads at priority 8 | Proves QNX's fixed-priority `SCHED_FIFO` 60 scheduling: the 500 Hz safety loop keeps **0 missed deadlines** despite the load. |
+| **Slow drift** | Patient's diaphragm shifts 6.8 mm | The online NLMS predictor + conformal calibrator re-learn the new breathing baseline and therapy safely resumes. |
+| **Fast & shallow** | Patient breathes 2x faster (28.8 bpm) | Shows online adaptation to changing physiology. |
+| **Start new treatment / Restart session** | Clears dose and counters | The banner shows **"Treatment complete"** once the full 2.00 Gy is delivered; this starts a fresh session. |
 
 ---
 
@@ -45,10 +46,10 @@ Because mechanical beam shutters take ~120 milliseconds to reposition, robotic r
 | :--- | :--- | :--- |
 | **Real-Time OS** | **QNX OS 8.0 (Neutrino Microkernel)** | True user-space microkernel, deterministic `SCHED_FIFO` priority scheduling, POSIX Resource Managers, `io-sock`, `slog2`, `secpol`. |
 | **Build System** | **`QnxRecMake`** (`Makefile`, `common.mk`, `nto/x86_64`, `nto/aarch64`) | Native QNX SDP 8.0 recursive makefile toolchain; cross-compiles both `x86_64` and `aarch64le` cleanly via `q++` (`-std=gnu++17 -D_QNX_SOURCE`). |
-| **ML / Statistical Engine** | **Zero-Allocation Pure C++17 (Online RLS + Gibbs & Candès ACI)** | Eliminates Python/ONNX/heap-allocation jitter on target; runs deterministic 120 ms lookahead + 99% conformal calibration in **~15–40 µs** with zero dynamic `malloc()`. |
+| **ML / Statistical Engine** | **Zero-Allocation Pure C++17 (Scaled Leaky NLMS + Gibbs & Candès ACI)** | Eliminates Python/ONNX/heap-allocation jitter on target; runs deterministic 120 ms lookahead + 99% conformal calibration in **~15–40 µs** with zero dynamic `malloc()` and no matrix inversion. |
 | **Inter-Process Comm (IPC)** | **QNX Native `devctl()` (`MsgSend`) + POSIX `shm_open()`** | Sensor telemetry streams zero-copy over `/oncobeam_shm`; safety-critical predictions & audit/control commands pass strictly through `/dev/linac/beam` typed `devctl()` messages. |
 | **Telemetry & UI** | **QNX `io-sock` BSD Sockets (`-lsocket`) + Embedded HTML5 Canvas/JS** | Zero external CDN dependencies; works 100% offline over VirtualBox Host-Only Ethernet (`192.168.56.101:8080`) with no external file-path coupling. |
-| **Logging & Security** | **QNX `slog2` (`-lslog2`) + FNV-1a Hash Chain + QNX `secpol`** | Hardware-timestamped OS logs (`slog2info -b oncobeam_vital`), tamper-evident audit ring, and mandatory access control (`qnx/oncobeam.secpol`). |
+| **Logging & Security** | **QNX `slog2` (`-lslog2`) + FIPS 180-4 SHA-256 Chain + `procmgr_ability()` + `PROT_READ` SHM + `mlockall()` + `secpol`** | Hardware-timestamped OS logs (`slog2info -b oncobeam_vital`), cryptographic SHA-256 audit ring with NIST KAT, hardware-MMU read-only AI isolation, runtime privilege revocation, RAM-pinned vital loop, and compiled mandatory access control (`qnx/oncobeam.secpol`). |
 
 ---
 
@@ -84,23 +85,23 @@ Designed as **pure, zero-allocation C++17** (testable standalone via `--role sel
    - Models realistic dual-harmonic Lujan-style lung tumor trajectories ($0.24\text{ Hz}$ normal, $0.48\text{ Hz}$ rapid shallow) with 2D elliptical hysteresis, $1.18\text{ Hz}$ cardiac micro-ripple, $6.8\text{ mm}$ baseline drift, and sudden $18\text{ mm}$ ballistic cough spikes.
    - Models mechanical MLC lag via a 24-slot FIFO pipeline ($24 \times 5\text{ ms} = 120\text{ ms}$) with a $135\text{ mm/s}$ leaf slew-rate limiter.
 2. **`ConformalTumorPredictor`:**
-   - **Causal 120 ms Online RLS:** Uses feature vector $\mathbf{u}_t = [1, x_t, y_t, v_{x,t}, v_{y,t}, a_{x,t}, a_{y,t}]^T$, forgets stale regimes via $\lambda = 0.992$, clips Huber residuals to $[-3.5, 3.5]\text{ mm}$ so cough spikes never destabilize weights, and matches predictions against true positions strictly after the 24-tick (120 ms) horizon matures.
+   - **Causal 120 ms Online Scaled Leaky NLMS:** Uses feature vector $\mathbf{u}_t = [1, x_t, y_t, v_{x,t}, v_{y,t}, a_{x,t}, a_{y,t}]^T$ with per-feature scaling, a normalized step ($\mu = 0.06$, denominator $\geq 1$), a small leak ($0.0008$) toward the physics kinematic prior $x_{t+0.12} \approx x_t + 0.12\,v_t + \tfrac{1}{2}0.12^2 a_t$, bounded weights, and an outlier gate (residuals $> 6\text{ mm}$ skip the update) so coughs never destabilize learning. Predictions are scored against true positions strictly after the 24-tick (120 ms) horizon matures. Unlike a covariance-based RLS, this cannot wind up on the near-collinear sinusoidal breathing features — verified by a 60,000-tick (2-minute) soak test.
    - **Adaptive Conformal Inference (ACI — Gibbs & Candès):** Maintains an 80-sample rolling residual window and adapts miscoverage $\alpha_{t+1} = \text{clamp}(\alpha_t + \gamma(\alpha_{\text{target}} - \mathbb{I}(s_t > q_t)), 0.001, 0.20)$ ($\alpha_{\text{target}} = 0.02, \gamma = 0.045$).
    - **Fast 1-Step Innovation Guard:** Computes 5 ms kinematic surprise $e_{\text{inst}} = \|\mathbf{p}_t - (\mathbf{p}_{t-1} + \mathbf{v}_{t-1}\Delta t + \frac{1}{2}\mathbf{a}_{t-1}\Delta t^2)\|_2$ so sudden coughs inflate the Safety Bubble within **one single 5 ms frame** rather than waiting 120 ms!
 3. **`VitalInterlockEngine`:**
    - Evaluates 4 ordered IEC 62304 safety gates every 2 ms:
      1. Prescribed dose ceiling (`>= 2.00 Gy`)
      2. Dead-man heartbeat watchdog (`> 25 ms` since last ML `devctl`)
-     3. Physical plausibility clamp (`NaN`/`Inf`, `> 32 mm` bounds, or `> 170 mm/s` teleport jump)
-     4. Conformal PTV margin envelope (`margin_used > 3.4 mm` or `q_t > 3.4 mm`)
+     3. Physical plausibility clamp (`NaN`/`Inf`, `> 45 mm` bounds, fake bubble `< 0.35 mm`, or `> 24 mm` single-frame teleport jump)
+     4. Conformal PTV margin envelope (`margin_used > 3.4 mm` or `q_t > 3.4 mm`) — the beam cuts off instantly, and only re-arms after 30 ms stable below `3.05 mm` (hysteresis), keeping the original pause reason in the audit log until then
    - Tracks both actual `OncoBeam-QNX` healthy-tissue dose (`0.0000 Gy`) and a parallel **unprotected Naive AI counterfactual** showing exact Gray of healthy-tissue injury prevented.
-4. **Tamper-Evident Audit Chain (`compute_audit_hash`, `append_audit_event`, `verify_audit_chain`):**
-   - Chains every audit entry via 64-bit FNV-1a over `(prev_hash, seq, timestamp_ns, severity, event_code, message)`.
+4. **Cryptographic SHA-256 Audit Chain (`sha256_bytes`, `compute_audit_sha256`, `append_audit_event`, `verify_audit_chain`):**
+   - Zero-allocation FIPS 180-4 SHA-256 chaining every audit entry over `(prev_hash[32], seq, timestamp_ns, severity, event_code, message)`, verified at startup/selftest against the NIST `"abc"` known-answer test vector.
 
 ### Module 5: Vital `/dev/linac/beam` Resource Manager — `src/beam_interlock.cpp`
-- **Process Priority:** `SCHED_FIFO` **60** (highest).
-- **QNX Architecture:** Single-threaded `dispatch_create()` event loop hosting:
-  - `resmgr_attach("/dev/linac/beam")` with custom `io_read_handler` (`cat /dev/linac/beam` emits live JSON) and `io_devctl_handler` (`_RESMGR_PTR` bidirectional replies).
+- **Process Priority & Memory Pinning:** `SCHED_FIFO` **60** (highest) + `mlockall(MCL_CURRENT | MCL_FUTURE)` to prevent page-fault jitter.
+- **QNX Architecture:** Single-threaded dispatch loop on a **fixed-priority channel** (`ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT)` + `dispatch_create_channel()`), so lower-priority clients (AI at 20, console at 10) can never drag the safety switch below priority 60 through priority inheritance. It hosts:
+  - `resmgr_attach("/dev/linac/beam")` with custom `io_read_handler` (`cat /dev/linac/beam` emits live JSON including `vital_mlock`, `ml_sandbox_locked`, and `audit_chain_sha256`) and `io_devctl_handler` (`_RESMGR_PTR` bidirectional replies).
   - `pulse_attach(..., MSG_FLAG_ALLOC_PULSE)` + `message_connect(..., MSG_FLAG_SIDE_CHANNEL)` + `timer_create(CLOCK_MONOTONIC)` delivering a priority-60 kernel pulse every `2,000,000 ns` (500 Hz).
   - Per-tick `ClockCycles()` jitter instrumentation (rolling 128-sample ring + live p99 calculation) and `slog2f()` logging (`slog2info -b oncobeam_vital`).
 - **Concurrency Guarantee:** Because `timer_pulse_cb`, `io_read_handler`, and `io_devctl_handler` execute sequentially in one dispatch loop, all vital state & audit-chain updates are **100% race-free with zero mutex priority inversion**.
@@ -109,14 +110,15 @@ Designed as **pure, zero-allocation C++17** (testable standalone via `--role sel
 - **Process Priority:** `SCHED_FIFO` **35**.
 - **Timing:** Absolute monotonic sleep (`clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)`) at 200 Hz (5 ms), publishing zero-copy `TumorSample` frames into `/oncobeam_shm`.
 
-### Module 7: Crash-Isolated Conformal AI Process — `src/ml_predictor.cpp`
+### Module 7: Hardware-MMU Jailed Conformal AI Process — `src/ml_predictor.cpp`
 - **Process Priority:** `SCHED_FIFO` **20** (below Vital 60 and Sensor 35).
-- **Isolation:** Opens `/dev/linac/beam` and transmits predictions exclusively through `devctl(DCMD_BEAM_ML_UPDATE)`. Measures its own inference latency via `ClockCycles()`. Includes a controlled adversarial spoof countdown triggered from the UI (`pred = (44.5, -39.5)`, fake `q = 0.25 mm`) to prove the Vital Plausibility Clamp cannot be fooled.
+- **Hardware MMU & Runtime Privilege Isolation:** Maps `/oncobeam_shm` strictly **read-only (`O_RDONLY` + `PROT_READ`)** so a compromised AI triggers hardware `SIGSEGV` if it attempts to modify `beam_enabled` or `audit_ring`. After connecting to `/dev/linac/beam`, calls QNX **`procmgr_ability()`** with `PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK` to permanently revoke `PROCMGR_AID_PATHSPACE`, `PROCMGR_AID_IO`, `PROCMGR_AID_INTERRUPT`, and `PROCMGR_AID_PRIORITY`. Transmits predictions exclusively via `devctl(DCMD_BEAM_ML_UPDATE)`.
 
-### Module 8: Supervisor, HA Auto-Recovery & Hospital HMI Server — `src/hmi_server.cpp` & `src/hmi_ui.hpp`
+### Module 8: Supervisor, HA Auto-Recovery & Hospital HMI Server — `src/hmi_server.cpp`, `src/hmi_ui.hpp` & `src/hmi_anatomy_asset.hpp`
 - **Process Priority:** `SCHED_FIFO` **10** (CPU Storm threads run at **8**).
-- **HA Supervision:** Spawns all 3 child processes via `posix_spawnp()` and polls `waitpid(-1, &status, WNOHANG)` every 10 ms. When `ml-predictor` is killed (`SIGKILL`), logs recovery to `/dev/linac/beam`, respawns a fresh PID, and records exact spawn recovery time in ms.
-- **HTTP/1.1 Server (`io-sock`):** Listens on `0.0.0.0:8080` with `SO_RCVTIMEO`/`SO_SNDTIMEO` timeouts and `SIGPIPE` ignored, serving `GET /`, `GET /api/state`, and `POST /api/fault?type=...`.
+- **HA Supervision:** Spawns all 3 child processes via `posix_spawnp()` and polls `waitpid(-1, &status, WNOHANG)` every 10 ms. When `ml-predictor` is killed (`SIGKILL`), it schedules a respawn after a 450 ms demo hold **without blocking the supervision loop**, starts a fresh PID, logs the recovery to `/dev/linac/beam`, and records the spawn time in ms.
+- **HTTP/1.1 Server (`io-sock`):** Listens on `0.0.0.0:8080` using `poll()` (idle browser sockets never stall telemetry), `SO_SNDTIMEO`, and `SIGPIPE` ignored. Serves `GET /`, `GET /clinical.jpg`, `GET /xray.jpg`, `GET /anatomy.jpg` (3 copyright-free offline clinical plates embedded in `hmi_anatomy_asset.hpp`), `GET /api/state` (seqlock-style snapshot), and `POST /api/fault?type=...` (`GET` returns `405`, unknown types return `400`).
+- **Console (`hmi_ui.hpp`):** Zero-dependency HTML/CSS/JS featuring 3 switchable imaging tabs (**Tumor Scan** with Beam's-Eye-View robotic MLC tungsten leaves + 6 MV OAR-sparing photon cones + 3 gold fiducials + live Heart caliper, **X-Ray + PET-CT**, and **Anatomy**), plain-English status hero, protection scoreboard, timeline, "Why QNX" live proof, keyboard shortcuts 1–4, connection-lost banner, and collapsible Engineering panel.
 
 ### Module 9: Security Policy & Build Configuration — `qnx/oncobeam.secpol` & `common.mk`
 - **`qnx/oncobeam.secpol`:** Defines least-privilege QNX 8.0 types (`oncobeam_vital_t`, `oncobeam_sim_t`, `oncobeam_ml_t`, `oncobeam_sup_t`) restricting `allow_attach /dev/linac/beam` and `priority:1-63` exclusively to the Vital plane.
@@ -129,7 +131,8 @@ Designed as **pure, zero-allocation C++17** (testable standalone via `--role sel
 | :--- | :--- | :--- | :--- | :--- |
 | **H1: Unexpected Patient Motion (Cough)** | 18 mm sudden lung displacement | 5 ms Kinematic Surprise + ACI Bubble Expansion | `INTERLOCK_CONFORMAL_MARGIN` cuts beam in `<100 µs` | **0.0000 Gy** healthy exposure |
 | **H2: AI Hallucination / Spoofed Confidence** | Corrupted weights or adversarial sensor input | `VitalInterlockEngine` coordinate bounds & velocity jump clamp | `INTERLOCK_PLAUSIBILITY_CLAMP` rejects target & holds beam OFF | Caught on 1st `devctl` frame |
-| **H3: AI Process Crash / Hang (`SIGKILL`)** | Segfault, OOM, or infinite loop in ML runtime | 500 Hz Vital loop checks `(now_ns - ml_last_rx_ns) > 25 ms` | `INTERLOCK_DEADMAN_WATCHDOG` cuts beam; Supervisor auto-respawns ML PID | **0 vital misses**; sub-50 ms respawn |
+| **H3: AI Process Crash / Hang (`SIGKILL`)** | Segfault, OOM, or infinite loop in ML runtime | 500 Hz Vital loop checks `(now_ns - ml_last_rx_ns) > 25 ms` | `INTERLOCK_DEADMAN_WATCHDOG` cuts beam; Supervisor auto-respawns ML PID | **0 vital misses**; automatic respawn (spawn takes a few ms) |
 | **H4: CPU Starvation by Non-Vital Load** | Heavy HMI, logging, or background compute burst | QNX microkernel strict preemptive scheduler | `SCHED_FIFO` Prio 60 preempts Prio 20/10/8 instantly | **0 deadline misses** under CPU storm |
 | **H5: Over-Irradiation Past Prescription** | Software counter runaway or operator distraction | Vital loop checks `tumor_dose_gy >= 2.00 Gy` | `INTERLOCK_DOSE_COMPLETE` hard-latches beam OFF | Exact 2.000 Gy cap enforced |
-| **H6: Clinical Log Tampering** | Post-hoc modification of fault history | `verify_audit_chain()` checks FNV-1a 64-bit hash links | Sole-writer Vital ledger mirrored to QNX `slog2` | 100% hash chain integrity |
+| **H6: Clinical Log Tampering** | Post-hoc modification of fault history | `verify_audit_chain()` checks FIPS 180-4 SHA-256 links (+ NIST KAT) | Sole-writer Vital ledger mirrored to QNX `slog2` | 100% cryptographic chain integrity |
+| **H7: Compromised AI Writes Vital SHM or Escalates Privilege** | Memory corruption or exploit inside ML runtime | Hardware MMU `PROT_READ` page protection + locked `procmgr_ability()` | Any write to `/oncobeam_shm` triggers `SIGSEGV` -> 25 ms watchdog cuts beam | AI cannot mutate `beam_enabled` or mount `/dev/*` |

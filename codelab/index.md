@@ -21,7 +21,7 @@ Rather than running AI and safety controls in one process, we use QNX OS 8.0's *
 | :--- | :---: | :--- | :---: |
 | `beam-interlock` | **60 (Highest)** | Owns `/dev/linac/beam`; runs 500 Hz safety checks & cuts beam in `<100 µs` | Vital Safety Core |
 | `patient-sim` | **35** | Streams 200 Hz respiratory kinematics into `/oncobeam_shm` | Restartable |
-| `ml-predictor` | **20** | Runs Online RLS + Adaptive Conformal Safety Bubble; sends `devctl()` to `/dev/linac/beam` | **YES — kill -9 tested live!** |
+| `ml-predictor` | **20** | Runs online NLMS prediction + Adaptive Conformal Safety Bubble; sends `devctl()` to `/dev/linac/beam` | **YES — kill -9 tested live!** |
 | `supervisor + hmi` | **10** | Auto-restarts crashed AI processes + serves Hospital Console on `:8080` | Non-Vital |
 
 ---
@@ -78,7 +78,10 @@ Open `src/beam_interlock.cpp`. Three core QNX 8.0 patterns work together inside 
 
 ### 4.1 Mount the Resource Manager
 ```cpp
-dispatch_t* dpp = dispatch_create();
+// A fixed-priority channel keeps this vital server at its own priority (60)
+// even when lower-priority clients (the AI at 20) send it messages.
+int chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT);
+dispatch_t* dpp = dispatch_create_channel(chid, 0);
 resmgr_connect_funcs_t connect_funcs{};
 resmgr_io_funcs_t io_funcs{};
 iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &connect_funcs,
@@ -130,7 +133,7 @@ double   jitter_us  = std::fabs(period_us - 2000.0);
 ## Step 5: Add Online Adaptive Conformal Inference (Zero-Allocation C++17)
 
 Open `src/core_engine.cpp` (`ConformalTumorPredictor`). At 200 Hz:
-1. A 7-feature **Online Recursive Least Squares (RLS)** filter forecasts tumor position 120 ms ahead using `[1, x, y, vx, vy, ax, ay]` and updates weights strictly after the 120 ms target matures.
+1. A 7-feature **online scaled leaky NLMS** predictor forecasts tumor position 120 ms ahead using `[1, x, y, vx, vy, ax, ay]`, starting from a physics prior (position + velocity × 0.12 s + ½ acceleration × 0.12²) and updating bounded weights strictly after the 120 ms target matures. Normalized steps and a small leak toward the prior make it unconditionally stable for long sessions.
 2. **Adaptive Conformal Inference (ACI)** updates the target miscoverage level $\alpha_t$ after each realized residual $s_t$:
    $$\alpha_{t+1} = \text{clamp}\!\left(\alpha_t + \gamma(\alpha_{\text{target}} - \mathbb{I}(s_t > q_t)),\; 0.001,\; 0.20\right)$$
 3. A **5 ms 1-Step Innovation Guard** detects sudden cough jolts on the very first sensor frame—expanding the Conformal Safety Bubble `q_eff` above the `3.4 mm` PTV limit so `beam-interlock` snaps the beam OFF in microseconds with **`0.0000 Gy` healthy tissue exposure**.
@@ -143,21 +146,21 @@ Open `src/core_engine.cpp` (`ConformalTumorPredictor`). At 200 Hz:
    ```bash
    make clean && make
    ```
-2. **Run the automated 10,000-tick on-target self-test:**
+2. **Run the automated 10,000-tick on-target self-test (including FIPS 180-4 SHA-256 KAT):**
    ```sh
    ./QNX-hackathon --role selftest
    ```
-   Verify all 8 IEC 62304 checks pass with `Healthy=0.0000 Gy`.
+   Verify all 9 IEC 62304 & cryptographic checks pass with `Healthy=0.0000 Gy`.
 3. **Launch the full 4-process QNX system:**
    ```sh
    ./QNX-hackathon
    ```
 4. **Open the live Hospital Console in your browser:**
    Navigate to `http://192.168.56.101:8080` (your QNX VM IP).
-5. **Run the 4 Live Verification Experiments:**
-   - Click **Trigger Patient Cough** → watch the Conformal Bubble turn RED and cut off the beam while Healthy Dose stays `0.0000 Gy`.
-   - Click **Inject Adversarial AI Spoof** → watch the Vital Plausibility Clamp block a rogue AI lying about its confidence.
-   - Click **Kill AI Process (`kill -9`)** → watch the Dead-Man Watchdog latch BEAM OFF, then watch the Supervisor spawn a **new `ml-predictor` PID**!
+5. **Run the 4 Live Verification Experiments** (close the welcome card with **Start watching** first):
+   - Click **Make the patient cough** → the banner says *"Beam paused — the patient coughed"*, the safety bubble turns RED, and healthy-tissue dose stays `0.0000 Gy`.
+   - Click **Hack the AI** → *"Beam paused — the AI gave an impossible answer"*: the vital plausibility clamp blocks a rogue AI lying about its confidence.
+   - Click **Crash the AI** (a real `kill -9`) → the dead-man watchdog latches BEAM OFF, then the supervisor spawns a **new `ml-predictor` PID** (*AI restarts* goes up).
    - Open a QNX shell and verify OS internals directly:
      ```sh
      pidin -p QNX-hackathon -F "%a %b %N %p %H"
@@ -167,11 +170,24 @@ Open `src/core_engine.cpp` (`ConformalTumorPredictor`). At 200 Hz:
 
 ---
 
-## Step 7: Hardening with QNX 8.0 `secpol`
+## Step 7: Runtime QNX Hardening (`PROT_READ` SHM, `procmgr_ability`, `mlockall`) & `secpol`
 
-Inspect `qnx/oncobeam.secpol` to see how QNX 8.0 mandatory access control confines `oncobeam_ml_t` (max priority 25, no `pathspace` mount permission, read-only `/oncobeam_shm`) while reserving `/dev/linac/beam` exclusively for `oncobeam_vital_t`. Compile it on your QNX SDP 8.0 host with:
-```bash
-secpolcompile -o oncobeam_secpol.bin qnx/oncobeam.secpol
-```
+Even on a stock VirtualBox image without a custom boot IFS, `OncoBeam-QNX` enforces least privilege **at runtime** using native QNX OS 8.0 calls:
 
-**Congratulations!** You have built, verified, and fault-tested a genuinely microkernel-isolated, Conformal-AI safety-critical medical system on QNX OS 8.0.
+1. **Hardware-MMU Read-Only AI (`src/ml_predictor.cpp`):** Maps `/oncobeam_shm` with `O_RDONLY` and `PROT_READ` — any attempt by a compromised AI to overwrite `beam_enabled` or the SHA-256 audit ring triggers an immediate hardware `SIGSEGV`, cutting the beam via the 25 ms watchdog.
+2. **Locked Kernel Abilities (`procmgr_ability`):** Right after connecting to `/dev/linac/beam`, `ml-predictor` permanently revokes `PROCMGR_AID_PATHSPACE`, `PROCMGR_AID_IO`, `PROCMGR_AID_INTERRUPT`, and `PROCMGR_AID_PRIORITY`:
+   ```cpp
+   procmgr_ability(0,
+       PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_PATHSPACE,
+       PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_IO,
+       PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_INTERRUPT,
+       PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_PRIORITY,
+       PROCMGR_AID_EOL);
+   ```
+3. **RAM-Pinned Vital Loop (`mlockall`):** `beam-interlock` calls `mlockall(MCL_CURRENT | MCL_FUTURE)` to lock its virtual pages in RAM, preventing page-fault latency spikes. Verify both live via `cat /dev/linac/beam` (`"vital_mlock":true,"ml_sandbox_locked":true`).
+4. **Static Mandatory Access Control (`qnx/oncobeam.secpol`):** Inspect `qnx/oncobeam.secpol` and compile it on your QNX SDP 8.0 host with:
+   ```bash
+   secpolcompile -o oncobeam_secpol.bin qnx/oncobeam.secpol
+   ```
+
+**Congratulations!** You have built, hardened, verified, and fault-tested a genuinely microkernel-isolated, Conformal-AI safety-critical medical system on QNX OS 8.0.

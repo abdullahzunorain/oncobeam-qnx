@@ -187,7 +187,14 @@ int io_read_handler(resmgr_context_t* ctp, io_read_t* msg, RESMGR_OCB_T* ocb_raw
     }
 
     OncoBeamSharedState* shm = g_rt.shm;
-    char buf[768];
+    char chain_hex[65];
+    if (shm) {
+        sha256_to_hex(shm->audit_chain_hash, chain_hex);
+    } else {
+        std::memset(chain_hex, '0', 64);
+        chain_hex[64] = '\0';
+    }
+    char buf[896];
     const int n = std::snprintf(
         buf, sizeof(buf),
         "{\"device\":\"%s\",\"pid\":%d,\"priority\":%d,\"beam_enabled\":%s,"
@@ -195,7 +202,8 @@ int io_read_handler(resmgr_context_t* ctp, io_read_t* msg, RESMGR_OCB_T* ocb_raw
         "\"naive_healthy_prevented_gy\":%.4f,\"conformal_radius_mm\":%.2f,"
         "\"tracking_error_mm\":%.2f,\"vital_ticks\":%llu,\"deadline_misses\":%llu,"
         "\"last_jitter_us\":%.2f,\"p99_jitter_us\":%.2f,\"last_trip_latency_us\":%.2f,"
-        "\"total_trips\":%llu,\"audit_chain_hash\":\"0x%016llx\"}\n",
+        "\"total_trips\":%llu,\"vital_mlock\":%s,\"ml_sandbox_locked\":%s,"
+        "\"audit_chain_sha256\":\"%s\"}\n",
         kBeamDevicePath,
         static_cast<int>(getpid()),
         kPrioInterlockVital,
@@ -212,7 +220,9 @@ int io_read_handler(resmgr_context_t* ctp, io_read_t* msg, RESMGR_OCB_T* ocb_raw
         shm ? shm->p99_jitter_us : 0.0,
         shm ? shm->last_trip_latency_us : 0.0,
         static_cast<unsigned long long>(shm ? shm->total_trips : 0ULL),
-        static_cast<unsigned long long>(shm ? shm->audit_chain_hash : 0ULL));
+        (shm && shm->vital_mlock_active.load(std::memory_order_relaxed)) ? "true" : "false",
+        (shm && shm->ml_sandbox_locked.load(std::memory_order_relaxed)) ? "true" : "false",
+        chain_hex);
 
     if (n <= 0) {
         _IO_SET_READ_NBYTES(ctp, 0);
@@ -367,8 +377,13 @@ int run_beam_interlock_role() {
     std::signal(SIGTERM, handle_signal);
     std::signal(SIGINT, handle_signal);
 
-    // Elevate to highest clinical safety priority (SCHED_FIFO 60)
+    // Elevate to highest clinical safety priority (SCHED_FIFO 60) and lock all
+    // virtual pages in physical RAM to eliminate page-fault latency jitter.
     set_fifo_priority(kPrioInterlockVital, "beam-interlock");
+    const bool mlock_ok = (mlockall(MCL_CURRENT | MCL_FUTURE) == 0);
+    if (!mlock_ok) {
+        std::fprintf(stderr, "[beam-interlock] Warning: mlockall() failed: %s\n", std::strerror(errno));
+    }
 
     g_rt = InterlockRuntime{};
     g_rt.cps = hw_cycles_per_sec();
@@ -379,6 +394,7 @@ int run_beam_interlock_role() {
         return 1;
     }
     g_rt.shm->interlock_pid.store(static_cast<int32_t>(getpid()), std::memory_order_relaxed);
+    g_rt.shm->vital_mlock_active.store(mlock_ok ? 1U : 0U, std::memory_order_relaxed);
     g_rt.shm->cycles_per_sec = g_rt.cps;
 
     // Create a fixed-priority QNX channel so lower-priority AI/HMI clients cannot

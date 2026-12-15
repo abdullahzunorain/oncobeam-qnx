@@ -14,35 +14,122 @@ inline double clamp_d(double v, double lo, double hi) {
     return (v < lo) ? lo : ((v > hi) ? hi : v);
 }
 
-inline uint64_t fnv1a_bytes(uint64_t h, const void* data, size_t len) {
-    const uint8_t* p = static_cast<const uint8_t*>(data);
-    for (size_t i = 0; i < len; ++i) {
-        h ^= static_cast<uint64_t>(p[i]);
-        h *= 1099511628211ULL;
+inline uint32_t rotr32(uint32_t x, uint32_t n) {
+    return (x >> n) | (x << (32U - n));
+}
+
+constexpr uint32_t kSha256K[64] = {
+    0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
+    0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
+    0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+    0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
+    0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
+    0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+    0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
+    0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U
+};
+
+void sha256_compress(uint32_t state[8], const uint8_t block[64]) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i) {
+        w[i] = (static_cast<uint32_t>(block[i * 4]) << 24) |
+               (static_cast<uint32_t>(block[i * 4 + 1]) << 16) |
+               (static_cast<uint32_t>(block[i * 4 + 2]) << 8) |
+               (static_cast<uint32_t>(block[i * 4 + 3]));
     }
-    return h;
+    for (int i = 16; i < 64; ++i) {
+        const uint32_t s0 = rotr32(w[i - 15], 7U) ^ rotr32(w[i - 15], 18U) ^ (w[i - 15] >> 3);
+        const uint32_t s1 = rotr32(w[i - 2], 17U) ^ rotr32(w[i - 2], 19U) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+
+    uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+    uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+    for (int i = 0; i < 64; ++i) {
+        const uint32_t S1 = rotr32(e, 6U) ^ rotr32(e, 11U) ^ rotr32(e, 25U);
+        const uint32_t ch = (e & f) ^ ((~e) & g);
+        const uint32_t t1 = h + S1 + ch + kSha256K[i] + w[i];
+        const uint32_t S0 = rotr32(a, 2U) ^ rotr32(a, 13U) ^ rotr32(a, 22U);
+        const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        const uint32_t t2 = S0 + maj;
+        h = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+
+    state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+    state[4] += e; state[5] += f; state[6] += g; state[7] += h;
 }
 } // namespace
 
 // ============================================================================
-// Tamper-Evident Clinical Audit Chain (FNV-1a 64-bit Chained Ledger)
+// Cryptographic FIPS 180-4 SHA-256 Clinical Audit Chain (Zero Heap Allocation)
 // ============================================================================
-uint64_t compute_audit_hash(uint64_t prev_hash,
-                            uint64_t seq,
-                            uint64_t timestamp_ns,
-                            uint32_t severity,
-                            uint32_t event_code,
-                            const char* message) {
-    uint64_t h = 14695981039346656037ULL;
-    h = fnv1a_bytes(h, &prev_hash, sizeof(prev_hash));
-    h = fnv1a_bytes(h, &seq, sizeof(seq));
-    h = fnv1a_bytes(h, &timestamp_ns, sizeof(timestamp_ns));
-    h = fnv1a_bytes(h, &severity, sizeof(severity));
-    h = fnv1a_bytes(h, &event_code, sizeof(event_code));
-    if (message != nullptr) {
-        h = fnv1a_bytes(h, message, std::strlen(message));
+void sha256_bytes(const void* data, size_t len, uint8_t out_digest[kSha256Bytes]) {
+    uint32_t state[8] = {
+        0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
+        0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U
+    };
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    size_t offset = 0;
+    while (offset + 64U <= len) {
+        sha256_compress(state, p + offset);
+        offset += 64U;
     }
-    return h;
+
+    uint8_t tail[128];
+    std::memset(tail, 0, sizeof(tail));
+    const size_t rem = len - offset;
+    if (rem > 0U && p != nullptr) {
+        std::memcpy(tail, p + offset, rem);
+    }
+    tail[rem] = 0x80U;
+    const size_t padded_len = (rem < 56U) ? 64U : 128U;
+    const uint64_t bit_len = static_cast<uint64_t>(len) * 8ULL;
+    for (int i = 0; i < 8; ++i) {
+        tail[padded_len - 1U - static_cast<size_t>(i)] = static_cast<uint8_t>((bit_len >> (i * 8)) & 0xFFULL);
+    }
+    sha256_compress(state, tail);
+    if (padded_len == 128U) {
+        sha256_compress(state, tail + 64);
+    }
+
+    for (int i = 0; i < 8; ++i) {
+        out_digest[i * 4]     = static_cast<uint8_t>((state[i] >> 24) & 0xFFU);
+        out_digest[i * 4 + 1] = static_cast<uint8_t>((state[i] >> 16) & 0xFFU);
+        out_digest[i * 4 + 2] = static_cast<uint8_t>((state[i] >> 8) & 0xFFU);
+        out_digest[i * 4 + 3] = static_cast<uint8_t>(state[i] & 0xFFU);
+    }
+}
+
+void sha256_to_hex(const uint8_t digest[kSha256Bytes], char out_hex[65]) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (uint32_t i = 0; i < kSha256Bytes; ++i) {
+        out_hex[i * 2]     = kHex[(digest[i] >> 4) & 0x0FU];
+        out_hex[i * 2 + 1] = kHex[digest[i] & 0x0FU];
+    }
+    out_hex[64] = '\0';
+}
+
+void compute_audit_sha256(const uint8_t prev_hash[kSha256Bytes],
+                          uint64_t seq,
+                          uint64_t timestamp_ns,
+                          uint32_t severity,
+                          uint32_t event_code,
+                          const char* message,
+                          uint8_t out_hash[kSha256Bytes]) {
+    uint8_t buf[192];
+    size_t pos = 0;
+    std::memcpy(buf + pos, prev_hash, kSha256Bytes); pos += kSha256Bytes;
+    std::memcpy(buf + pos, &seq, sizeof(seq)); pos += sizeof(seq);
+    std::memcpy(buf + pos, &timestamp_ns, sizeof(timestamp_ns)); pos += sizeof(timestamp_ns);
+    std::memcpy(buf + pos, &severity, sizeof(severity)); pos += sizeof(severity);
+    std::memcpy(buf + pos, &event_code, sizeof(event_code)); pos += sizeof(event_code);
+    if (message != nullptr) {
+        const size_t mlen = std::min<size_t>(std::strlen(message), sizeof(buf) - pos);
+        std::memcpy(buf + pos, message, mlen);
+        pos += mlen;
+    }
+    sha256_bytes(buf, pos, out_hash);
 }
 
 void append_audit_event(OncoBeamSharedState* shm,
@@ -52,22 +139,21 @@ void append_audit_event(OncoBeamSharedState* shm,
                         const char* message) {
     if (!shm) return;
     const uint64_t seq = ++shm->audit_seq;
-    const uint64_t prev_h = shm->audit_chain_hash;
     const uint32_t slot = shm->audit_write_idx % kAuditRingSize;
 
     AuditEvent& ev = shm->audit_ring[slot];
     ev.seq = seq;
     ev.timestamp_ns = timestamp_ns;
-    ev.prev_hash = prev_h;
+    std::memcpy(ev.prev_hash, shm->audit_chain_hash, kSha256Bytes);
     ev.severity = severity;
     ev.event_code = event_code;
     std::memset(ev.message, 0, sizeof(ev.message));
     if (message != nullptr) {
         std::strncpy(ev.message, message, sizeof(ev.message) - 1);
     }
-    ev.hash = compute_audit_hash(prev_h, seq, timestamp_ns, severity, event_code, ev.message);
+    compute_audit_sha256(ev.prev_hash, seq, timestamp_ns, severity, event_code, ev.message, ev.hash);
 
-    shm->audit_chain_hash = ev.hash;
+    std::memcpy(shm->audit_chain_hash, ev.hash, kSha256Bytes);
     shm->audit_write_idx = (shm->audit_write_idx + 1U) % kAuditRingSize;
 }
 
@@ -79,23 +165,24 @@ bool verify_audit_chain(const OncoBeamSharedState* shm, uint32_t* verified_count
     if (count == 0) return true;
 
     const uint32_t oldest = (total < kAuditRingSize) ? 0U : (shm->audit_write_idx % kAuditRingSize);
-    uint64_t expected_prev = shm->audit_ring[oldest].prev_hash;
+    uint8_t expected_prev[kSha256Bytes];
+    std::memcpy(expected_prev, shm->audit_ring[oldest].prev_hash, kSha256Bytes);
 
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t idx = (oldest + i) % kAuditRingSize;
         const AuditEvent& ev = shm->audit_ring[idx];
-        if (ev.prev_hash != expected_prev) {
+        if (std::memcmp(ev.prev_hash, expected_prev, kSha256Bytes) != 0) {
             return false;
         }
-        const uint64_t calc = compute_audit_hash(
-            ev.prev_hash, ev.seq, ev.timestamp_ns, ev.severity, ev.event_code, ev.message);
-        if (calc != ev.hash) {
+        uint8_t calc[kSha256Bytes];
+        compute_audit_sha256(ev.prev_hash, ev.seq, ev.timestamp_ns, ev.severity, ev.event_code, ev.message, calc);
+        if (std::memcmp(calc, ev.hash, kSha256Bytes) != 0) {
             return false;
         }
-        expected_prev = ev.hash;
+        std::memcpy(expected_prev, ev.hash, kSha256Bytes);
     }
 
-    if (expected_prev != shm->audit_chain_hash) {
+    if (std::memcmp(expected_prev, shm->audit_chain_hash, kSha256Bytes) != 0) {
         return false;
     }
     if (verified_count) *verified_count = count;
@@ -223,7 +310,7 @@ TumorSample RespiratoryPhysicsEngine::step(uint64_t now_ns,
 }
 
 // ============================================================================
-// ConformalTumorPredictor — Online RLS + Adaptive Conformal Inference (ACI)
+// ConformalTumorPredictor — Online NLMS + Adaptive Conformal Inference (ACI)
 // ============================================================================
 ConformalTumorPredictor::ConformalTumorPredictor() {
     reset();
@@ -248,6 +335,7 @@ void ConformalTumorPredictor::reset() {
     wy_[6] = 0.5 * kMlcLookaheadSec * kMlcLookaheadSec;
 
     has_prev_ = false;
+    prev_sim_time_sec_ = 0.0;
     prev_x_ = prev_y_ = 0.0;
     prev_vx_ = prev_vy_ = 0.0;
     filt_vx_ = filt_vy_ = 0.0;
@@ -335,19 +423,28 @@ void ConformalTumorPredictor::update_and_predict(const TumorSample& sample,
                                                  double& out_conformal_radius_mm,
                                                  double& out_alpha_t,
                                                  double& out_last_residual_mm) {
-    constexpr double dt = 0.005; // 200 Hz sensor cadence
     ++update_count_;
 
     // 1. Causal velocity, acceleration, and 1-step kinematic innovation surprise
+    // Use actual elapsed simulation time so occasional host/VM timer jitter
+    // (skipped 5 ms sensor ticks) never creates false velocity spikes.
+    double dt = 0.005;
     double inst_surprise = 0.0;
     if (!has_prev_) {
         has_prev_ = true;
+        prev_sim_time_sec_ = sample.sim_time_sec;
         prev_x_ = sample.true_x_mm;
         prev_y_ = sample.true_y_mm;
         prev_vx_ = prev_vy_ = 0.0;
         filt_vx_ = filt_vy_ = 0.0;
         filt_ax_ = filt_ay_ = 0.0;
     } else {
+        const double raw_dt = sample.sim_time_sec - prev_sim_time_sec_;
+        if (std::isfinite(raw_dt) && raw_dt >= 0.001 && raw_dt <= 0.05) {
+            dt = raw_dt;
+        }
+        prev_sim_time_sec_ = sample.sim_time_sec;
+
         // One-step kinematic surprise detects sudden coughs within 5 ms (single tick!)
         const double exp_x = prev_x_ + filt_vx_ * dt + 0.5 * filt_ax_ * dt * dt;
         const double exp_y = prev_y_ + filt_vy_ * dt + 0.5 * filt_ay_ * dt * dt;
@@ -369,8 +466,12 @@ void ConformalTumorPredictor::update_and_predict(const TumorSample& sample,
         prev_vy_ = filt_vy_;
     }
 
-    // Fast-attack / controlled-decay innovation tracker
-    const double scaled_surprise = (inst_surprise > 0.22) ? (inst_surprise - 0.22) * 14.5 : 0.0;
+    // Fast-attack / controlled-decay innovation tracker (scales gracefully with dt)
+    const double dt_ratio = dt / 0.005;
+    const double surprise_thresh = 0.22 * std::max(1.0, dt_ratio * dt_ratio);
+    const double scaled_surprise = (inst_surprise > surprise_thresh)
+                                       ? (inst_surprise - surprise_thresh) * (14.5 / std::max(1.0, dt_ratio))
+                                       : 0.0;
     if (scaled_surprise > instant_surprise_ema_) {
         instant_surprise_ema_ = scaled_surprise; // Instant attack on cough onset
     } else {
@@ -395,7 +496,7 @@ void ConformalTumorPredictor::update_and_predict(const TumorSample& sample,
         res_idx_ = (res_idx_ + 1U) % kCalWindow;
         if (res_count_ < kCalWindow) ++res_count_;
 
-        // Update online RLS regression weights with matured feature -> ground truth
+        // Update online NLMS regression weights with matured feature -> ground truth
         rls_update(matured.features, sample.true_x_mm, sample.true_y_mm);
     }
 
@@ -487,6 +588,10 @@ bool VitalInterlockEngine::ingest_ml_prediction(OncoBeamSharedState* shm,
         }
     }
 
+    if (msg.ml_pid > 0) {
+        shm->ml_pid.store(msg.ml_pid, std::memory_order_relaxed);
+    }
+    shm->ml_sandbox_locked.store(msg.sandbox_locked, std::memory_order_relaxed);
     shm->ml_seq = msg.seq;
     shm->ml_last_rx_ns = now_ns;
     shm->ml_inference_us = msg.inference_us;
@@ -584,15 +689,22 @@ InterlockDecision VitalInterlockEngine::evaluate_tick(OncoBeamSharedState* shm,
         next_state = INTERLOCK_CONFORMAL_MARGIN;
         rearm_stable_ticks_ = 0U;
     } else if (prev_state_ != INTERLOCK_BEAM_ON) {
+        // Re-arm countdown: keep reporting the ORIGINAL pause reason (watchdog, clamp,
+        // margin, warmup) until the margin has been stable for 30 ms, so the audit log
+        // never mislabels a recovering watchdog/clamp pause as a margin violation.
+        const uint32_t hold_state = (prev_state_ == INTERLOCK_DOSE_COMPLETE ||
+                                     prev_state_ == INTERLOCK_MANUAL_HOLD)
+                                        ? INTERLOCK_WARMUP
+                                        : prev_state_;
         if (margin_used <= kPtvRearmMarginMm && shm->conformal_radius_mm <= kPtvRearmMarginMm) {
             if (++rearm_stable_ticks_ >= kRearmRequiredTicks) {
                 next_state = INTERLOCK_BEAM_ON;
             } else {
-                next_state = (prev_state_ == INTERLOCK_WARMUP) ? INTERLOCK_WARMUP : INTERLOCK_CONFORMAL_MARGIN;
+                next_state = hold_state;
             }
         } else {
             rearm_stable_ticks_ = 0U;
-            next_state = (prev_state_ == INTERLOCK_WARMUP) ? INTERLOCK_WARMUP : INTERLOCK_CONFORMAL_MARGIN;
+            next_state = hold_state;
         }
     } else {
         next_state = INTERLOCK_BEAM_ON;
@@ -735,6 +847,14 @@ int run_builtin_selftest() {
         saw_dose_complete = true;
     }
 
+    // FIPS 180-4 SHA-256 Known-Answer Self-Test ("abc")
+    uint8_t kat_digest[kSha256Bytes];
+    char kat_hex[65];
+    sha256_bytes("abc", 3U, kat_digest);
+    sha256_to_hex(kat_digest, kat_hex);
+    const bool sha256_kat_ok =
+        (std::strcmp(kat_hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+
     uint32_t audit_verified = 0;
     const bool audit_ok = verify_audit_chain(&shm, &audit_verified);
     const double cov_pct = (shm.conformal_total_count > 0)
@@ -755,7 +875,8 @@ int run_builtin_selftest() {
     check(saw_dose_complete, "Prescribed 2.00 Gy ceiling hard-latches DOSE_COMPLETE");
     check(shm.healthy_dose_gy < 0.0005, "Healthy tissue over-exposure kept strictly near 0.000 Gy");
     check(shm.naive_healthy_dose_gy > 0.01, "Counterfactual proves Naive AI would injure healthy organ");
-    check(audit_ok && audit_verified > 0, "Tamper-evident FNV-1a clinical audit chain verified");
+    check(sha256_kat_ok, "FIPS 180-4 SHA-256 cryptographic known-answer self-test verified");
+    check(audit_ok && audit_verified > 0, "Cryptographic SHA-256 clinical audit chain verified");
 
     std::printf("------------------------------------------------------------------\n");
     std::printf(" Metrics: Conformal Coverage=%.1f%% | OncoBeam Healthy=%.4f Gy | "

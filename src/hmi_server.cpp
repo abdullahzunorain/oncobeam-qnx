@@ -1,4 +1,5 @@
 #include "core_engine.hpp"
+#include "hmi_anatomy_asset.hpp"
 #include "hmi_ui.hpp"
 #include "qnx_runtime.hpp"
 
@@ -12,6 +13,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <spawn.h>
 #include <string>
 #include <sys/socket.h>
@@ -29,8 +31,27 @@ namespace {
 
 volatile sig_atomic_t g_sup_stop = 0;
 
+// Demo hold before respawning a killed AI so viewers clearly see the watchdog cutoff.
+// Implemented as a non-blocking deadline so the supervisor loop never stalls.
+constexpr uint64_t kMlRespawnHoldNs  = 450000000ULL; // 450 ms
+constexpr uint64_t kMlRespawnRetryNs = 500000000ULL; // 500 ms retry if spawn fails
+
 void sup_signal_handler(int) {
     g_sup_stop = 1;
+}
+
+// Consistent telemetry snapshot: copy the shared arena and retry if the Vital
+// Interlock published a new tick (state_gen changed) while we were copying.
+const OncoBeamSharedState* snapshot_state(const OncoBeamSharedState* shm) {
+    alignas(OncoBeamSharedState) static unsigned char buf[sizeof(OncoBeamSharedState)];
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const uint64_t g0 = shm->state_gen.load(std::memory_order_acquire);
+        std::memcpy(static_cast<void*>(buf), static_cast<const void*>(shm), sizeof(OncoBeamSharedState));
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const uint64_t g1 = shm->state_gen.load(std::memory_order_relaxed);
+        if (g0 == g1) break;
+    }
+    return reinterpret_cast<const OncoBeamSharedState*>(buf);
 }
 
 std::string json_escape(const char* src) {
@@ -74,12 +95,15 @@ std::string build_state_json(const OncoBeamSharedState* shm) {
                                   static_cast<double>(shm->conformal_total_count))
                                : 99.0;
     const bool chain_ok = verify_audit_chain(shm, nullptr);
+    char chain_hex[65];
+    sha256_to_hex(shm->audit_chain_hash, chain_hex);
 
-    char hdr[1536];
+    char hdr[2048];
     std::snprintf(
         hdr, sizeof(hdr),
         "{\"beam_enabled\":%s,\"interlock_state\":\"%s\",\"scenario\":\"%s\","
         "\"true_x\":%.3f,\"true_y\":%.3f,\"mlc_x\":%.3f,\"mlc_y\":%.3f,"
+        "\"breath_phase\":%.4f,\"sim_time_s\":%.3f,\"cough_active\":%s,"
         "\"pred_x\":%.3f,\"pred_y\":%.3f,\"conformal_radius_mm\":%.3f,"
         "\"alpha_t\":%.4f,\"conformal_coverage_pct\":%.2f,\"tracking_error_mm\":%.3f,"
         "\"conformal_margin_used_mm\":%.3f,\"tumor_dose_gy\":%.4f,"
@@ -90,13 +114,17 @@ std::string build_state_json(const OncoBeamSharedState* shm) {
         "\"last_trip_latency_us\":%.2f,\"max_trip_latency_us\":%.2f,"
         "\"total_trips\":%llu,\"conformal_trips\":%llu,\"watchdog_trips\":%llu,"
         "\"plausibility_trips\":%llu,\"ml_alive\":%s,\"ml_restart_count\":%u,"
+        "\"ml_sandbox_locked\":%s,\"vital_mlock_active\":%s,"
         "\"last_ml_recovery_ms\":%.1f,\"cpu_storm_active\":%s,"
-        "\"audit_chain_valid\":%s,\"audit_chain_hash\":\"0x%016llx\","
+        "\"audit_chain_valid\":%s,\"audit_chain_hash\":\"sha256:%s\","
+        "\"prescribed_dose_gy\":%.2f,\"ptv_margin_mm\":%.2f,"
+        "\"audit_seq\":%llu,\"now_ms\":%llu,"
         "\"pids\":{\"supervisor\":%d,\"interlock\":%d,\"sim\":%d,\"ml\":%d},",
         shm->beam_enabled ? "true" : "false",
         interlock_state_name(shm->interlock_state),
         scenario_name(s.scenario),
         s.true_x_mm, s.true_y_mm, s.mlc_x_mm, s.mlc_y_mm,
+        s.breath_phase_rad, s.sim_time_sec, s.cough_active ? "true" : "false",
         shm->pred_x_mm, shm->pred_y_mm, shm->conformal_radius_mm,
         shm->alpha_t, cov_pct, shm->tracking_error_mm,
         shm->conformal_margin_used_mm, shm->tumor_dose_gy,
@@ -112,10 +140,15 @@ std::string build_state_json(const OncoBeamSharedState* shm) {
         static_cast<unsigned long long>(shm->plausibility_trips),
         shm->ml_alive ? "true" : "false",
         shm->ml_restart_count.load(std::memory_order_relaxed),
+        shm->ml_sandbox_locked.load(std::memory_order_relaxed) ? "true" : "false",
+        shm->vital_mlock_active.load(std::memory_order_relaxed) ? "true" : "false",
         shm->last_ml_recovery_ms,
         shm->cpu_storm_active.load(std::memory_order_relaxed) ? "true" : "false",
         chain_ok ? "true" : "false",
-        static_cast<unsigned long long>(shm->audit_chain_hash),
+        chain_hex,
+        kPrescribedDoseGy, kPtvMarginMm,
+        static_cast<unsigned long long>(shm->audit_seq),
+        static_cast<unsigned long long>(monotonic_now_ns() / 1000000ULL),
         shm->supervisor_pid.load(std::memory_order_relaxed),
         shm->interlock_pid.load(std::memory_order_relaxed),
         shm->sim_pid.load(std::memory_order_relaxed),
@@ -150,12 +183,16 @@ std::string build_state_json(const OncoBeamSharedState* shm) {
     for (uint32_t i = 0; i < acount; ++i) {
         if (i > 0) out.push_back(',');
         const AuditEvent& ev = shm->audit_ring[(astart + i) % kAuditRingSize];
-        char item[256];
+        char ev_hex[65];
+        sha256_to_hex(ev.hash, ev_hex);
+        char item[512];
         std::snprintf(item, sizeof(item),
-                      "{\"seq\":%llu,\"sev\":%u,\"hash\":\"0x%016llx\",\"msg\":\"%s\"}",
+                      "{\"seq\":%llu,\"sev\":%u,\"code\":%u,\"t_ms\":%llu,\"hash\":\"%.16s\",\"msg\":\"%s\"}",
                       static_cast<unsigned long long>(ev.seq),
                       ev.severity,
-                      static_cast<unsigned long long>(ev.hash),
+                      ev.event_code,
+                      static_cast<unsigned long long>(ev.timestamp_ns / 1000000ULL),
+                      ev_hex,
                       json_escape(ev.message).c_str());
         out += item;
     }
@@ -177,8 +214,8 @@ void send_beam_devctl_cmd(uint32_t cmd_type, uint32_t param = 0U) {
 #endif
 }
 
-void apply_fault_action(OncoBeamSharedState* shm, const std::string& type) {
-    if (!shm) return;
+bool apply_fault_action(OncoBeamSharedState* shm, const std::string& type) {
+    if (!shm) return false;
     if (type == "cough") {
         shm->requested_scenario.store(SCENARIO_COUGH, std::memory_order_relaxed);
         shm->scenario_trigger_seq.fetch_add(1U, std::memory_order_relaxed);
@@ -196,7 +233,7 @@ void apply_fault_action(OncoBeamSharedState* shm, const std::string& type) {
         shm->scenario_trigger_seq.fetch_add(1U, std::memory_order_relaxed);
         send_beam_devctl_cmd(FAULT_CMD_NORMAL);
     } else if (type == "spoof") {
-        shm->ai_spoof_countdown.store(180U, std::memory_order_relaxed);
+        shm->spoof_trigger_seq.fetch_add(1U, std::memory_order_relaxed);
         send_beam_devctl_cmd(FAULT_CMD_AI_SPOOF);
     } else if (type == "kill_ml") {
         shm->kill_ml_seq.fetch_add(1U, std::memory_order_relaxed);
@@ -211,10 +248,12 @@ void apply_fault_action(OncoBeamSharedState* shm, const std::string& type) {
     } else if (type == "reset") {
         shm->requested_scenario.store(SCENARIO_NORMAL, std::memory_order_relaxed);
         shm->scenario_trigger_seq.fetch_add(1U, std::memory_order_relaxed);
-        shm->ai_spoof_countdown.store(0U, std::memory_order_relaxed);
         shm->cpu_storm_active.store(0U, std::memory_order_relaxed);
         send_beam_devctl_cmd(FAULT_CMD_RESET_SESSION);
+    } else {
+        return false;
     }
+    return true;
 }
 
 void send_all(int fd, const char* data, size_t len) {
@@ -227,18 +266,23 @@ void send_all(int fd, const char* data, size_t len) {
 }
 
 void send_http_response(int fd, const char* status, const char* content_type,
-                        const char* body, size_t body_len) {
-    char header[512];
+                        const char* body, size_t body_len,
+                        const char* extra_headers = "",
+                        const char* cache_control = "no-store") {
+    char header[640];
     int hlen = std::snprintf(
         header, sizeof(header),
         "HTTP/1.1 %s\r\n"
         "Content-Type: %s\r\n"
         "Content-Length: %zu\r\n"
-        "Cache-Control: no-store\r\n"
-        "Access-Control-Allow-Origin: *\r\n"
+        "Cache-Control: %s\r\n"
+        "X-Content-Type-Options: nosniff\r\n"
+        "%s"
         "Connection: close\r\n\r\n",
-        status, content_type, body_len);
-    if (hlen > 0) {
+        status, content_type, body_len,
+        cache_control ? cache_control : "no-store",
+        extra_headers ? extra_headers : "");
+    if (hlen > 0 && static_cast<size_t>(hlen) < sizeof(header)) {
         send_all(fd, header, static_cast<size_t>(hlen));
     }
     if (body && body_len > 0) {
@@ -247,11 +291,24 @@ void send_http_response(int fd, const char* status, const char* content_type,
 }
 
 void handle_http_client(int client_fd, OncoBeamSharedState* shm) {
+    // Never let an idle socket (e.g. a browser pre-connect) stall live telemetry:
+    // wait at most 150 ms for the request bytes, then drop the connection.
+    struct pollfd pfd{};
+    pfd.fd = client_fd;
+    pfd.events = POLLIN;
+    if (poll(&pfd, 1, 150) <= 0 || (pfd.revents & POLLIN) == 0) {
+        close(client_fd);
+        return;
+    }
+
     struct timeval tv{};
-    tv.tv_sec = 1;
-    tv.tv_usec = 0;
+    tv.tv_sec = 0;
+    tv.tv_usec = 150000;
     setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct timeval stv{};
+    stv.tv_sec = 1;
+    stv.tv_usec = 0;
+    setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof(stv));
 
     char req[1024];
     ssize_t n = recv(client_fd, req, sizeof(req) - 1, 0);
@@ -261,9 +318,10 @@ void handle_http_client(int client_fd, OncoBeamSharedState* shm) {
     }
     req[n] = '\0';
 
-    // Extract request target path (token 2 of "METHOD /path HTTP/1.1")
+    // Parse request line: "METHOD /path HTTP/1.1"
     const char* sp1 = std::strchr(req, ' ');
     const char* sp2 = sp1 ? std::strchr(sp1 + 1, ' ') : nullptr;
+    std::string method = sp1 ? std::string(req, static_cast<size_t>(sp1 - req)) : std::string();
     std::string target = "/";
     if (sp1 && sp2 && sp2 > sp1 + 1) {
         target.assign(sp1 + 1, static_cast<size_t>(sp2 - (sp1 + 1)));
@@ -272,20 +330,43 @@ void handle_http_client(int client_fd, OncoBeamSharedState* shm) {
     if (target == "/" || target == "/index.html") {
         const size_t len = std::strlen(kHospitalConsoleHtml);
         send_http_response(client_fd, "200 OK", "text/html; charset=utf-8", kHospitalConsoleHtml, len);
+    } else if (target == "/anatomy.jpg") {
+        send_http_response(client_fd, "200 OK", "image/jpeg",
+                           reinterpret_cast<const char*>(kThoraxAnatomyJpg),
+                           kThoraxAnatomyJpgLen, "", "public, max-age=3600");
+    } else if (target == "/xray.jpg") {
+        send_http_response(client_fd, "200 OK", "image/jpeg",
+                           reinterpret_cast<const char*>(kThoraxXrayJpg),
+                           kThoraxXrayJpgLen, "", "public, max-age=3600");
+    } else if (target == "/clinical.jpg") {
+        send_http_response(client_fd, "200 OK", "image/jpeg",
+                           reinterpret_cast<const char*>(kThoraxClinicalJpg),
+                           kThoraxClinicalJpgLen, "", "public, max-age=3600");
     } else if (target == "/api/state") {
-        std::string json = build_state_json(shm);
+        std::string json = build_state_json(snapshot_state(shm));
         send_http_response(client_fd, "200 OK", "application/json", json.c_str(), json.size());
     } else if (target.rfind("/api/fault", 0) == 0) {
-        std::string ftype;
-        const size_t pos = target.find("type=");
-        if (pos != std::string::npos) {
-            ftype = target.substr(pos + 5);
-            const size_t amp = ftype.find('&');
-            if (amp != std::string::npos) ftype.resize(amp);
+        if (method != "POST") {
+            // State-changing endpoint: refuse GET so prefetchers/crawlers can never inject faults
+            const char* err = "{\"ok\":false,\"error\":\"method_not_allowed\"}";
+            send_http_response(client_fd, "405 Method Not Allowed", "application/json",
+                               err, std::strlen(err), "Allow: POST\r\n");
+        } else {
+            std::string ftype;
+            const size_t pos = target.find("type=");
+            if (pos != std::string::npos) {
+                ftype = target.substr(pos + 5);
+                const size_t amp = ftype.find('&');
+                if (amp != std::string::npos) ftype.resize(amp);
+            }
+            if (apply_fault_action(shm, ftype)) {
+                const char* ok_json = "{\"ok\":true}";
+                send_http_response(client_fd, "200 OK", "application/json", ok_json, std::strlen(ok_json));
+            } else {
+                const char* bad = "{\"ok\":false,\"error\":\"unknown_fault_type\"}";
+                send_http_response(client_fd, "400 Bad Request", "application/json", bad, std::strlen(bad));
+            }
         }
-        apply_fault_action(shm, ftype);
-        const char* ok_json = "{\"ok\":true}";
-        send_http_response(client_fd, "200 OK", "application/json", ok_json, std::strlen(ok_json));
     } else {
         const char* not_found = "{\"error\":\"not_found\"}";
         send_http_response(client_fd, "404 Not Found", "application/json", not_found, std::strlen(not_found));
@@ -340,17 +421,19 @@ void http_server_thread_fn(OncoBeamSharedState* shm, uint16_t port) {
         return;
     }
 
-    // Short accept timeout so thread exits cleanly on shutdown
-    struct timeval tv{};
-    tv.tv_sec = 0;
-    tv.tv_usec = 200000; // 200 ms
-    setsockopt(srv, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-
     std::printf("[hmi-http] Clinical Console listening on http://0.0.0.0:%u (VM: http://192.168.56.101:%u)\n",
                 static_cast<unsigned>(port), static_cast<unsigned>(port));
     std::fflush(stdout);
 
     while (!g_sup_stop && shm->shutdown_requested.load(std::memory_order_relaxed) == 0U) {
+        // poll() with a 200 ms timeout lets the thread exit cleanly on shutdown
+        struct pollfd lp{};
+        lp.fd = srv;
+        lp.events = POLLIN;
+        const int pr = poll(&lp, 1, 200);
+        if (pr <= 0 || (lp.revents & POLLIN) == 0) {
+            continue;
+        }
         struct sockaddr_in cli{};
         socklen_t clen = sizeof(cli);
         int cfd = accept(srv, reinterpret_cast<struct sockaddr*>(&cli), &clen);
@@ -399,8 +482,9 @@ int run_supervisor_hmi_role(const char* self_exe_path, uint16_t http_port) {
 
     // 2. Launch 200 Hz Respiratory Physics Simulator (Priority 35)
     pid_t pid_sim = spawn_role(self_exe_path, "sim");
-    // 3. Launch Crash-Isolated Conformal AI Predictor (Priority 20)
+    // 3. Launch Crash-Isolated Conformal AI Predictor (Priority 20, PROT_READ SHM, procmgr_ability)
     pid_t pid_ml = spawn_role(self_exe_path, "ml");
+    if (pid_ml > 0) shm->ml_pid.store(static_cast<int32_t>(pid_ml), std::memory_order_relaxed);
 
     // 4. Launch HTTP Clinical Console & Low-Priority CPU Storm Threads
     std::thread http_thread(http_server_thread_fn, shm, http_port);
@@ -408,8 +492,9 @@ int run_supervisor_hmi_role(const char* self_exe_path, uint16_t http_port) {
     std::thread storm_t2(cpu_storm_worker, shm);
 
     uint32_t last_kill_seq = 0;
+    uint64_t ml_respawn_due_ns = 0; // Non-blocking scheduled AI respawn deadline (0 = none)
 
-    // 5. Real-Time Process Health Supervision & Sub-50ms Auto-Respawn Loop
+    // 5. Real-Time Process Health Supervision & Non-Blocking Auto-Respawn Loop
     while (!g_sup_stop && shm->shutdown_requested.load(std::memory_order_relaxed) == 0U) {
         const uint32_t req_kill = shm->kill_ml_seq.load(std::memory_order_relaxed);
         if (req_kill != last_kill_seq) {
@@ -430,13 +515,28 @@ int run_supervisor_hmi_role(const char* self_exe_path, uint16_t http_port) {
         pid_t dead = waitpid(-1, &status, WNOHANG);
         while (dead > 0) {
             if (dead == pid_ml) {
-                // Hold 450 ms so judges clearly witness the 25ms Dead-Man Watchdog cutoff before respawn!
-                struct timespec demo_pause{0, 450000000L};
-                nanosleep(&demo_pause, nullptr);
+                // Schedule respawn after a short demo hold (judges clearly see the
+                // 25 ms Dead-Man Watchdog cutoff) without blocking supervision.
+                pid_ml = -1;
+                ml_respawn_due_ns = monotonic_now_ns() + kMlRespawnHoldNs;
+            } else if (dead == pid_sim && !g_sup_stop) {
+                pid_sim = spawn_role(self_exe_path, "sim");
+            } else if (dead == pid_interlock && !g_sup_stop) {
+                pid_interlock = spawn_role(self_exe_path, "interlock");
+            }
+            dead = waitpid(-1, &status, WNOHANG);
+        }
 
-                const uint64_t t_spawn0 = monotonic_now_ns();
-                pid_ml = spawn_role(self_exe_path, "ml");
-                const uint64_t t_spawn1 = monotonic_now_ns();
+        if (pid_ml <= 0 && ml_respawn_due_ns != 0ULL && !g_sup_stop &&
+            monotonic_now_ns() >= ml_respawn_due_ns) {
+            const uint64_t t_spawn0 = monotonic_now_ns();
+            pid_ml = spawn_role(self_exe_path, "ml");
+            const uint64_t t_spawn1 = monotonic_now_ns();
+            if (pid_ml <= 0) {
+                ml_respawn_due_ns = t_spawn1 + kMlRespawnRetryNs; // retry shortly
+            } else {
+                ml_respawn_due_ns = 0ULL;
+                shm->ml_pid.store(static_cast<int32_t>(pid_ml), std::memory_order_relaxed);
                 const double respawn_ms = static_cast<double>(t_spawn1 - t_spawn0) * 1e-6;
                 const uint32_t cnt = shm->ml_restart_count.fetch_add(1U, std::memory_order_relaxed) + 1U;
                 shm->last_ml_recovery_ms = respawn_ms;
@@ -452,12 +552,7 @@ int run_supervisor_hmi_role(const char* self_exe_path, uint16_t http_port) {
                 std::printf("[supervisor] HA_RECOVERY #%u: Respawned ml-predictor PID=%d in %.1f ms\n",
                             cnt, static_cast<int>(pid_ml), respawn_ms);
                 std::fflush(stdout);
-            } else if (dead == pid_sim && !g_sup_stop) {
-                pid_sim = spawn_role(self_exe_path, "sim");
-            } else if (dead == pid_interlock && !g_sup_stop) {
-                pid_interlock = spawn_role(self_exe_path, "interlock");
             }
-            dead = waitpid(-1, &status, WNOHANG);
         }
 
         struct timespec poll_slp{0, 10000000L}; // 10 ms supervision cadence

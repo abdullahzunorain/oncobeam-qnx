@@ -8,7 +8,7 @@ Options:
   --role selftest   Run 10,000-tick deterministic IEC 62304 verification suite
   --role interlock  Vital Priority-60 /dev/linac/beam Resource Manager (500 Hz)
   --role sim        Priority-35 200 Hz Respiratory Tumor & MLC Physics Simulator
-  --role ml         Priority-20 Crash-Isolated Online RLS + Conformal-AI Predictor
+  --role ml         Priority-20 Crash-Isolated Online NLMS + Conformal-AI Predictor
   --port <num>      HTTP port for Hospital Radiotherapy Console (default: 8080)
 
 QNX Shell Verification:
