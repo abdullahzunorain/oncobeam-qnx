@@ -7,6 +7,7 @@
 [![Targets: x86_64 | aarch64le](https://img.shields.io/badge/Targets-x86__64%20%7C%20aarch64le-16a34a?style=flat-square)](#build--run-qnx-sdp-80)
 [![Vital Loop: 500 Hz Hard RT](https://img.shields.io/badge/Vital%20Loop-500%20Hz%20SCHED__FIFO%2060-d97706?style=flat-square)](#system-architecture)
 [![Audit: FIPS 180-4 SHA-256](https://img.shields.io/badge/Audit-FIPS%20180--4%20SHA--256-7c3aed?style=flat-square)](#verification--benchmarks)
+[![Demo: YouTube (<3 min)](https://img.shields.io/badge/Demo-YouTube%20(%3C3%20min)-dc2626?style=flat-square)](https://youtu.be/P1WNuL4UNX4)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563eb?style=flat-square)](LICENSE)
 
 OncoBeam-QNX is a four-process, hard real-time safety interlock and clinical monitoring console built natively on **QNX OS 8.0** (`x86_64` and `aarch64le`). It decouples an untrusted online tumor-motion predictor—jailed inside a `SCHED_FIFO 20` process with hardware-MMU read-only shared memory (`PROT_READ`) and locked `procmgr_ability()` restrictions—from a RAM-pinned `SCHED_FIFO 60` QNX Resource Manager at **`/dev/linac/beam`** that evaluates formal conformal, plausibility, and dead-man safety gates at **500 Hz** to cut a simulated 6 MV radiotherapy beam in microseconds and hold healthy organ dose at **`0.0000 Gy`**.
@@ -23,10 +24,33 @@ OncoBeam-QNX is a four-process, hard real-time safety interlock and clinical mon
 ### Quick TL;DR
 
 ```bash
+git clone https://github.com/abdullahzunorain/oncobeam-qnx.git
+cd oncobeam-qnx
 make clean && make                               # Cross-compile x86_64 + aarch64le with QNX SDP 8.0
 ./QNX-hackathon --role selftest                  # Run 10,000-tick on-target self-test + NIST SHA-256 KAT (9/9 PASS)
 ./QNX-hackathon                                  # Launch 4-process RT stack -> http://<qnx-target-ip>:8080
 ```
+
+### Table of Contents
+- [Problem & Formal Safety Invariant](#problem--formal-safety-invariant)
+- [System Architecture](#system-architecture)
+- [Live Fault Isolation & Clinical Imaging](#live-fault-isolation--clinical-imaging)
+- [Online Conformal Prediction Formulation](#online-conformal-prediction-formulation)
+- [Verification & Benchmarks](#verification--benchmarks)
+- [QNX OS 8.0 Implementation & Repository Map](#qnx-os-80-implementation--repository-map)
+- [Build & Run (QNX SDP 8.0) — Complete Step-by-Step Guide](#build--run-qnx-sdp-80)
+  - [Step 1: Prerequisites & Toolchain Setup](#step-1-prerequisites--toolchain-setup)
+  - [Step 2: Clone & Explore the Repository](#step-2-clone--explore-the-repository)
+  - [Step 3: Boot & Verify Your QNX OS 8.0 Target](#step-3-boot--verify-your-qnx-os-80-target)
+  - [Step 4: Cross-Compile (`x86_64` & `aarch64le`) & Compile `secpol`](#step-4-cross-compile-x86_64--aarch64le--compile-secpol)
+  - [Step 5: Run the Host Verification Suite (76 Checks)](#step-5-run-the-host-verification-suite-76-checks)
+  - [Step 6: Deploy to QNX Target & Run On-Target Self-Test](#step-6-deploy-to-qnx-target--run-on-target-self-test)
+  - [Step 7: Launch the 4-Process Stack & Explore the Clinical Console](#step-7-launch-the-4-process-stack--explore-the-clinical-console)
+  - [Step 8: Live QNX Shell Inspection & REST API Reference](#step-8-live-qnx-shell-inspection--rest-api-reference)
+  - [Step 9: Debugging, Profiling & Troubleshooting](#step-9-debugging-profiling--troubleshooting)
+  - [Step 10: Learning Path & Next Reading](#step-10-learning-path--next-reading)
+- [Design Tradeoffs, Limitations & Roadmap](#design-tradeoffs-limitations--roadmap)
+- [References](#references) & [License](#license)
 
 ---
 
@@ -190,36 +214,230 @@ Full architectural and clinical module documentation is in [docs/ARCHITECTURE_AN
 
 ## Build & Run (QNX SDP 8.0)
 
-**Prerequisites:** QNX SDP 8.0 (`QnxRecMake`, `q++` / `make`), a QNX OS 8.0 target (`vbox-qnx800-x86_64`, QEMU `x86_64`, or Raspberry Pi 4/5 `aarch64le`), and optionally Python 3 + Node.js for `tests/verify_oncobeam.py`.
+This end-to-end guide takes you from a fresh clone to building, verifying, deploying, inspecting, and debugging **OncoBeam-QNX** on **QNX OS 8.0**.
 
-> For an end-to-end Windows / VS Code walkthrough (including `cmd.exe` vs. PowerShell setup, SSH MAC flags, and debugging), see [docs/RUN_TEST_DEBUG_GUIDE.md](docs/RUN_TEST_DEBUG_GUIDE.md). For a hands-on tutorial covering QNX Resource Managers, `SIGEV_PULSE`, `procmgr_ability()`, and Conformal AI, see [codelab/index.md](codelab/index.md).
+> Looking for a Windows/VS Code click-by-click walkthrough? See [docs/RUN_TEST_DEBUG_GUIDE.md](docs/RUN_TEST_DEBUG_GUIDE.md). Want to learn how to build a QNX Resource Manager and Conformal-AI interlock from scratch? Follow [codelab/index.md](codelab/index.md).
 
-### 1. Cross-Compile (`x86_64` & `aarch64le`) and Policy Check
-Source QNX SDP 8.0 (`call <qnx800>\qnxsdp-env.bat` on Windows or `source <qnx800>/qnxsdp-env.sh` on Linux/macOS), or press **`Ctrl+Shift+B`** in VS Code with the QNX Toolkit:
+---
+
+### Step 1: Prerequisites & Toolchain Setup
+
+| Requirement | Details |
+| :--- | :--- |
+| **QNX SDP 8.0** *(required to build)* | Free for non-commercial use via [QNX Everywhere](https://qnx.software/en/developers/get-started/qnx-everywhere). Provides `QnxRecMake`, `q++`, `make`, and `secpolcompile`. |
+| **QNX OS 8.0 Target** *(required to run)* | Any QNX 8.0 target on your host network: **VirtualBox `vbox-qnx800-x86_64`** (default IP `192.168.56.101`), **QEMU `x86_64`**, or **Raspberry Pi 4/5 (`aarch64le`)**. |
+| **IDE / Editor** *(recommended)* | **VS Code** with the **QNX Toolkit (`qnx.qnx-vscode`)** and **C/C++ (`ms-vscode.cpptools`)** extensions, or **QNX Momentics IDE 8.0**. *(Disable `ms-vscode.makefile-tools` if it conflicts with `QnxRecMake`.)* |
+| **Host Verification Tools** *(optional)* | **Python 3.8+** and **Node.js 16+** to run the 76-check host verification suite (`tests/verify_oncobeam.py`). |
+| **Git & OpenSSH** | `git`, `ssh`, and `scp` for cloning and deploying to the QNX target (or deploy over QNX `qconn` port `8000` via VS Code `Ctrl+F5`). |
+
+---
+
+### Step 2: Clone & Explore the Repository
 
 ```bash
+git clone https://github.com/abdullahzunorain/oncobeam-qnx.git
+cd oncobeam-qnx
+```
+
+Key directories to know before you build:
+- `QNX-hackathon.cpp` & `src/` — All 4 QNX processes, shared deterministic math core, IPC headers, and embedded offline web console.
+- `Makefile`, `common.mk`, `nto/`, `QNX-hackathon.use` — Native `QnxRecMake` dual-architecture (`x86_64` + `aarch64le`) build configuration.
+- `qnx/oncobeam.secpol` — QNX OS 8.0 mandatory access control security policy.
+- `tests/verify_oncobeam.py` — Automated 76-check host verification suite.
+- `docs/` & `codelab/` — Architecture specification, run/debug guide, figures, and 35-minute hands-on QNX codelab.
+
+---
+
+### Step 3: Boot & Verify Your QNX OS 8.0 Target
+
+Start your QNX OS 8.0 VM (for example, via QNX Toolkit's `mkqnximage` VirtualBox target or QEMU) and wait ~20–30 seconds for `Startup complete`.
+
+Verify network connectivity from your host:
+
+```bash
+# Windows:
+ping -n 2 192.168.56.101
+
+# Linux / macOS:
+ping -c 2 192.168.56.101
+```
+
+If your VM uses a different IP address, log in to the QNX console (`root` / `root`), run `ifconfig`, and substitute your target IP in the commands below.
+
+---
+
+### Step 4: Cross-Compile (`x86_64` & `aarch64le`) & Compile `secpol`
+
+Load the QNX SDP 8.0 environment first, then build both architectures and compile the security policy.
+
+**On Windows (use Command Prompt `cmd.exe`, not PowerShell, for `qnxsdp-env.bat`):**
+
+```bat
+call C:\Users\<your-user>\qnx800\qnxsdp-env.bat
+make clean
+make
+secpolcompile -o qnx\oncobeam_secpol.bin qnx\oncobeam.secpol
+```
+
+**On Linux / macOS (`bash` / `zsh`):**
+
+```bash
+source ~/qnx800/qnxsdp-env.sh
 make clean
 make
 secpolcompile -o qnx/oncobeam_secpol.bin qnx/oncobeam.secpol
 ```
 
-Binaries are written to `nto/x86_64/o/QNX-hackathon` and `nto/aarch64/o-le/QNX-hackathon`.
+*(Alternatively, press **`Ctrl+Shift+B`** in VS Code with the QNX Toolkit installed.)*
 
-### 2. Deploy, Verify, and Launch on Target
-Stop any prior running binary (`slay -f QNX-hackathon`—QNX prevents overwriting an executing image), copy `nto/x86_64/o/QNX-hackathon` to the target, then run:
+**Expected build artifacts:**
+- `nto/x86_64/o/QNX-hackathon` — QNX 8.0 `x86_64` ELF binary (VirtualBox / QEMU)
+- `nto/aarch64/o-le/QNX-hackathon` — QNX 8.0 `aarch64le` ELF binary (Raspberry Pi 4/5 / ARM64)
+- `qnx/oncobeam_secpol.bin` — Compiled QNX security policy (~768 bytes)
 
-```sh
-chmod +x ./QNX-hackathon
-./QNX-hackathon --role selftest      # Deterministic 9/9 IEC 62304 + NIST SHA-256 self-test
-./QNX-hackathon                      # Launch 4-process real-time stack on :8080
+---
+
+### Step 5: Run the Host Verification Suite (76 Checks)
+
+Before deploying to the target, run the host-side static, JavaScript, and mathematical twin verification suite:
+
+```bash
+python tests/verify_oncobeam.py
 ```
 
-Open **`http://<qnx-target-ip>:8080`** (default VirtualBox target: `http://192.168.56.101:8080`). Stop cleanly with `slay -f QNX-hackathon`.
+This runs 4 stages in ~15–20 seconds:
+1. **Static QNX SDP 8.0 & Isolation Audit** — checks `common.mk`, `resmgr_attach()`, `_NTO_CHF_FIXED_PRIORITY`, `mlockall()`, `PROT_READ` SHM, `procmgr_ability()`, `ClockCycles()`, `slog2f()`, and `oncobeam.secpol`.
+2. **Embedded Console JS Syntax Check** — extracts the `<script>` block from `src/hmi_ui.hpp` and verifies it with `node --check`.
+3. **10,000-Tick Mathematical Twin** — verifies smooth breathing, cough cutoff, spoof clamp, dead-man watchdog, `0.0000 Gy` healthy dose, and `~99.7%` conformal coverage.
+4. **60,000-Tick (2-Minute) VirtualBox Jitter Soak** — proves numerical stability and `0` false trips under simulated hypervisor tick-skip jitter.
 
-**HTTP Telemetry & Fault API:**
-- `GET /api/state` — live JSON snapshot (physics, conformal bubble, QNX PIDs, jitter, `mlock`/`sandbox` flags, SHA-256 audit ring)
-- `GET /clinical.jpg`, `/xray.jpg`, `/anatomy.jpg` — offline embedded imaging plates (`Cache-Control: public, max-age=3600`)
-- `POST /api/fault?type=cough|spoof|kill_ml|cpu_storm|baseline_shift|rapid|normal|hold|resume|reset` — fault injection (`GET` returns `405`; unknown types return `400`)
+Expected final line: `FINAL RESULT: ALL CHECKS PASSED`.
+
+---
+
+### Step 6: Deploy to QNX Target & Run On-Target Self-Test
+
+Stop any prior running binary first (QNX prevents overwriting an executing ELF image), copy the binary to `/tmp/`, and run the built-in 10,000-tick on-target self-test.
+
+> **Windows OpenSSH + VirtualBox tip:** Include `-c aes128-ctr` and `hmac-sha2-256` on `ssh`/`scp` to avoid VirtualBox `Corrupted MAC on input` errors. (Default QNX VM credentials: `root` / `root`.)
+
+```bash
+# 1. Stop any running instance on the QNX target
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "slay -f QNX-hackathon 2>/dev/null; rm -f /tmp/QNX-hackathon; echo ready"
+
+# 2. Copy the x86_64 binary (use nto/aarch64/o-le/QNX-hackathon for Raspberry Pi / ARM64)
+scp -c aes128-ctr -o MACs=hmac-sha2-256 nto/x86_64/o/QNX-hackathon root@192.168.56.101:/tmp/
+
+# 3. Run the deterministic 9/9 IEC 62304 + NIST SHA-256 self-test directly on QNX OS 8.0
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "chmod +x /tmp/QNX-hackathon && /tmp/QNX-hackathon --role selftest"
+```
+
+Expected output: `Result : ALL CHECKS PASSED (0 failures)` (9/9 checks including the NIST FIPS 180-4 SHA-256 `"abc"` known-answer test).
+
+*(No-SSH option: press **`Ctrl+F5`** in VS Code to deploy and launch directly over QNX `qconn` port `8000`.)*
+
+---
+
+### Step 7: Launch the 4-Process Stack & Explore the Clinical Console
+
+Start the full 4-process real-time stack on your QNX target:
+
+```bash
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "slay -f QNX-hackathon 2>/dev/null; /tmp/QNX-hackathon"
+```
+
+**CLI Options:**
+```text
+./QNX-hackathon [--role supervisor|interlock|sim|ml|selftest] [--port 8080]
+```
+- *(no args)* — Launches `supervisor` + all 3 child processes (`beam-interlock`, `patient-sim`, `ml-predictor`) + HTTP HMI on `:8080`.
+- `--port <num>` — Bind the HTTP HMI to an alternate port (e.g., `--port 8081`).
+- `--role interlock|sim|ml` — Launch an individual process role manually for isolated testing.
+
+**Open the Clinical Console** in Chrome, Edge, or Firefox at:
+> **`http://192.168.56.101:8080`** *(replace with your QNX target IP)*
+
+**Interactive Walkthrough:**
+1. **Imaging Tabs:** Switch between **Tumor Scan** (robotic 9-pair MLC leaves, dual 6 MV cones, gold fiducials, heart caliper), **X-Ray + PET-CT**, and **Anatomy** (live 71 bpm beating heart).
+2. **Patient Cough (key `1`):** Triggers an 18 mm ballistic cough → conformal bubble snaps red, MLC leaves slam shut, healthy organ dose stays `0.0000 Gy`, and the scoreboard shows harm prevented vs. an unprotected AI.
+3. **Hack the AI (key `2`):** Injects a spoofed coordinate + fake `0.25 mm` bubble → vital plausibility clamp rejects it on the first `devctl()` frame.
+4. **Crash the AI (key `3`):** Sends a real `SIGKILL` (`kill -9`) to `ml-predictor` → 25 ms dead-man watchdog cuts the beam while `supervisor` respawns a new PID (`AI restarts` increments; vital loop misses `0` deadlines).
+5. **Overload the Computer (key `4`):** Launches `SCHED_FIFO 8` CPU spin threads → `SCHED_FIFO 60` vital loop stays preemptive with `0` missed deadlines.
+6. **Engineering Details Drawer:** Inspect live QNX PIDs, `mlock pinned` / `sandboxed` status, 500 Hz `ClockCycles()` jitter oscilloscope, and the FIPS 180-4 SHA-256 audit chain.
+
+**Stop the stack cleanly** (closing SSH with `Ctrl+C` can leave child processes running):
+
+```bash
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "slay -f QNX-hackathon"
+```
+
+---
+
+### Step 8: Live QNX Shell Inspection & REST API Reference
+
+While OncoBeam-QNX is running, open a second terminal to inspect live QNX OS 8.0 kernel and process state:
+
+```bash
+# Confirm QNX OS 8.0 kernel
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "uname -a"
+
+# Verify 4 separate PIDs and pinned SCHED_FIFO priorities (60f, 35f, 20f, 10f)
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "pidin -p QNX-hackathon -F '%a %b %N %p %H'"
+
+# Read live JSON status directly from the custom QNX Resource Manager (/dev/linac/beam)
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "ls -l /dev/linac/beam && cat /dev/linac/beam"
+
+# Inspect the zero-copy POSIX shared memory object
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "ls -l /dev/shmem/oncobeam_shm"
+
+# Read structured QNX slog2 audit logs (use -w to follow live)
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "slog2info -b oncobeam_vital"
+
+# Display embedded QNX usage metadata
+ssh -c aes128-ctr -m hmac-sha2-256 root@192.168.56.101 "use /tmp/QNX-hackathon"
+```
+
+**HTTP Telemetry & Fault API (`io-sock` on `:8080`):**
+- `GET /api/state` — Live JSON telemetry snapshot (physics, conformal bubble, QNX PIDs, jitter, `mlock`/`sandbox` flags, SHA-256 audit ring).
+- `GET /clinical.jpg`, `/xray.jpg`, `/anatomy.jpg` — Offline embedded imaging plates (`Cache-Control: public, max-age=3600`).
+- `POST /api/fault?type=<type>` — Fault injection (`GET` returns `405 Method Not Allowed`; unknown types return `400 Bad Request`).
+  - Valid `<type>` values: `cough`, `spoof`, `kill_ml`, `cpu_storm`, `baseline_shift`, `rapid`, `normal`, `hold`, `resume`, `reset`.
+
+```bash
+# Example: inspect live state and inject a cough fault via curl
+curl -s http://192.168.56.101:8080/api/state
+curl -X POST "http://192.168.56.101:8080/api/fault?type=cough"
+```
+
+---
+
+### Step 9: Debugging, Profiling & Troubleshooting
+
+**Debug Build & Step-Through Debugging (`qnx-gdb` / VS Code):**
+```bash
+make clean
+make DEBUG=-g OPTIMIZE_TYPE=NONE
+```
+Press **`F5`** in VS Code (`.vscode/launch.json` attaches `qnx-gdb` and pauses at `main()`). To debug the safety math inside a single process, temporarily pass `["--role", "selftest"]` in `args`. For visual kernel profiling, open **QNX Momentics IDE 8.0 → QNX System Information** and connect to `<qnx-target-ip>:8000`.
+
+**Common Troubleshooting:**
+
+| Symptom / Error | Cause | Fix |
+| :--- | :--- | :--- |
+| `'make' is not recognized` or `call` fails in PowerShell | QNX env script run in PowerShell or not sourced | Use **Command Prompt (`cmd.exe`)** on Windows and run `call <qnx800>\qnxsdp-env.bat` once per window. |
+| `scp: dest open "/tmp/QNX-hackathon": Failure` | Existing binary is running (QNX locks active ELFs) | Run `slay -f QNX-hackathon && rm -f /tmp/QNX-hackathon` on target, then `scp` again. |
+| `Corrupted MAC on input` on `ssh`/`scp` | Windows OpenSSH ↔ VirtualBox cipher mismatch | Pass `-c aes128-ctr -m hmac-sha2-256` (`ssh`) / `-o MACs=hmac-sha2-256` (`scp`), or use VS Code **`Ctrl+F5`** (`qconn`). |
+| `bind(:8080) failed` or `resmgr_attach` failed | Previous instance still holds `:8080` or `/dev/linac/beam` | Run `slay -f QNX-hackathon; rm -f /dev/shmem/oncobeam_shm` on target (or pass `--port 8081`). |
+| `Device or resource busy` during `make clean` | Background `ntox86_64-gdb` still holding binary | Stop VS Code debug session (`Shift+F5`) or run `taskkill /F /IM ntox86_64-gdb.exe`. |
+
+---
+
+### Step 10: Learning Path & Next Reading
+
+If you are using this repository to learn **QNX OS 8.0** or safety-critical real-time AI:
+1. **Hands-On Tutorial (~35 min):** [codelab/index.md](codelab/index.md) — Step-by-step codelab walking through QNX Resource Managers, `SIGEV_PULSE` timers, `procmgr_ability()`, `PROT_READ` SHM, and Adaptive Conformal Inference.
+2. **Full Technical & Clinical Architecture:** [docs/ARCHITECTURE_AND_MODULES.md](docs/ARCHITECTURE_AND_MODULES.md) — Deep dive into every module, IPC struct, scheduling priority, and IEC 62304 failure mode.
+3. **Complete Windows / VS Code Playbook:** [docs/RUN_TEST_DEBUG_GUIDE.md](docs/RUN_TEST_DEBUG_GUIDE.md) — Detailed host setup, VirtualBox commands, REST checks, and Momentics profiling.
 
 ---
 
