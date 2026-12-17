@@ -458,6 +458,14 @@ If you are using this repository to learn **QNX OS 8.0** or safety-critical real
 
 ---
 
+## Team Members
+
+- Abdullah Zunorain
+- Abdul Basit
+- Muhammad Awais
+
+---
+
 ## License
 
 Released under the **MIT License** — see [LICENSE](LICENSE). All three embedded clinical imaging plates (`/clinical.jpg`, `/xray.jpg`, `/anatomy.jpg`) are original copyright-free assets created specifically for OncoBeam-QNX.
